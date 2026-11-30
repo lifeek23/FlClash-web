@@ -2,10 +2,15 @@ package core
 
 import (
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/metacubex/mihomo/config"
+	"github.com/metacubex/mihomo/listener"
+	"github.com/metacubex/mihomo/tunnel"
 )
 
 func TestBootSavedCoreSequence(t *testing.T) {
@@ -87,5 +92,84 @@ func TestSavedCoreAutostartDisabledByDefault(t *testing.T) {
 	for _, value := range []string{"", "false", "0", "invalid"} {
 		t.Setenv("FLCLASH_AUTO_START", value)
 		startSavedCoreAtBoot()
+	}
+}
+
+func TestCheckSavedCorePorts(t *testing.T) {
+	configured := listener.Ports{MixedPort: 7890, SocksPort: 7891}
+	for _, tt := range []struct {
+		name       string
+		configured listener.Ports
+		active     listener.Ports
+		checked    bool
+		wantError  string
+	}{
+		{name: "all configured ports listening", configured: configured, active: configured, checked: true},
+		{name: "mixed port unavailable", configured: configured, active: listener.Ports{SocksPort: 7891},
+			wantError: "mixed-port 7890 is not listening"},
+		{name: "wrong active port", configured: configured, active: listener.Ports{SocksPort: 7892, MixedPort: 7890},
+			wantError: "socks-port 7891 is not listening"},
+		{name: "no standard ports configured"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			checked, err := checkSavedCorePorts(tt.configured, tt.active)
+			if checked != tt.checked {
+				t.Fatalf("checked = %v, want %v", checked, tt.checked)
+			}
+			if tt.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || err.Error() != tt.wantError {
+				t.Fatalf("error = %v, want %q", err, tt.wantError)
+			}
+		})
+	}
+}
+
+func TestSavedCoreMixedListenerProtocol(t *testing.T) {
+	previousConfig, previousAllowLan := currentConfig, listener.AllowLan()
+	listener.SetAllowLan(false)
+	t.Cleanup(func() {
+		currentConfig = previousConfig
+		listener.SetAllowLan(previousAllowLan)
+	})
+
+	for _, protocol := range []string{"", "TCP", "UDP"} {
+		t.Run(protocol, func(t *testing.T) {
+			tcp, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tcp.Close()
+			addr := tcp.Addr().(*net.TCPAddr)
+			if protocol == "UDP" {
+				udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: addr.IP, Port: addr.Port})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer udp.Close()
+			}
+			if protocol != "TCP" {
+				_ = tcp.Close()
+			}
+			currentConfig = &config.Config{
+				General: &config.General{Inbound: config.Inbound{MixedPort: addr.Port}},
+			}
+			listener.ReCreateMixed(addr.Port, tunnel.Tunnel)
+			defer listener.ReCreateMixed(0, tunnel.Tunnel)
+
+			checked, err := checkSavedCoreListeners()
+			if protocol == "" {
+				if !checked || err != nil {
+					t.Fatalf("free port returned (%v, %v)", checked, err)
+				}
+				return
+			}
+			issue, ok := err.(*corePortIssue)
+			if checked || !ok || issue.Port != addr.Port || issue.Protocol != protocol {
+				t.Fatalf("occupied %s port returned (%v, %+v)", protocol, checked, err)
+			}
+		})
 	}
 }

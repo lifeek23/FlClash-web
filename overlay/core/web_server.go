@@ -1006,6 +1006,7 @@ func newWebServerHandler(staticFS fs.FS, resourceMode string) http.Handler {
 	mux.HandleFunc("/ws/core", handleWebSocketCore)
 	mux.HandleFunc("/api", webNotFound)
 	mux.HandleFunc("/api/", webNotFound)
+	mux.HandleFunc("GET /api/core/listener-status", handleCoreListenerStatus)
 	mux.HandleFunc("/api/fs/snapshot", handleFsSnapshot)
 	mux.HandleFunc("/api/fs/interfaces", handleFsInterfaces)
 	mux.HandleFunc("/api/fs/stat", handleFsStat)
@@ -1024,4 +1025,14 @@ func newWebServerHandler(staticFS fs.FS, resourceMode string) http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func handleCoreListenerStatus(w http.ResponseWriter, r *http.Request) {
+	var issue *corePortIssue
+	if isRunning.Load() {
+		_, err := checkSavedCoreListeners()
+		issue, _ = err.(*corePortIssue)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]*corePortIssue{"issue": issue})
 }

@@ -74,7 +74,11 @@
     let localPromise;
     const remoteTimeout = setTimeout(() => remote.abort(), 5000);
     const tryLocal = () => localPromise ??= (async () => {
-      localTimeout = setTimeout(() => local.abort(), 15000);
+      // A reachable NAS can still take longer to send a bundled asset.
+      // Keep the existing timeout for the external Google Fonts fallback.
+      if (new URL(request.url).origin !== baseURL.origin) {
+        localTimeout = setTimeout(() => local.abort(), 15000);
+      }
       const response = await fetchLocal(new Request(request, {signal: local.signal}));
       if (!response.ok) throw new Error(`Local asset returned ${response.status}`);
       await response.clone().arrayBuffer();

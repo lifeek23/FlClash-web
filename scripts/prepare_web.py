@@ -353,6 +353,29 @@ def _apply_patches(backups, created_files):
                 remember_target(backups, created_files, dst_path)
                 shutil.copy2(src_path, dst_path)
 
+    dashboard_card = FLCLASH_DIR / "lib/views/dashboard/widgets/current_outbound.dart"
+    if dashboard_card.exists():
+        content = dashboard_card.read_text(encoding="utf-8")
+        import_anchor = "import 'package:fl_clash/views/dashboard/style.dart';\n"
+        chip_anchor = "                            dot: isStart,\n                          ),\n"
+        if content.count(import_anchor) != 1 or content.count(chip_anchor) != 1:
+            raise RuntimeError("Could not locate the current outbound status chip")
+        save_original(backups, dashboard_card)
+        dashboard_card.write_text(
+            content.replace(
+                import_anchor,
+                import_anchor + "import 'package:fl_clash/web_shim/dashboard_listener_warning.dart';\n",
+                1,
+            ).replace(
+                chip_anchor,
+                chip_anchor
+                + "                          if (isStart)\n"
+                + "                            const Flexible(child: DashboardListenerWarning()),\n",
+                1,
+            ),
+            encoding="utf-8",
+        )
+
     web_shim_dir = FLCLASH_DIR / "lib" / "web_shim"
     rust_api_lib = FLCLASH_DIR / "plugins" / "rust_api" / "lib"
 

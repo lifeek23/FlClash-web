@@ -84,8 +84,16 @@ docker compose up -d
 ## 3 Best Practices
 
 ### 3.1 Configure Core Auto-start
-To ensure the proxy core starts automatically after container launch or server reboot without requiring manual activation via the Web UI:
-- Open the Web UI, navigate to **Tools** -> **General** -> **Startup & Background** -> enable **Auto Run**.
+Docker's `restart: unless-stopped` restarts the container when Docker starts unless it was manually stopped. The **Auto Run** switch under **Tools → General → Startup & Background** applies when the Web UI loads.
+
+To start the proxy core when the container starts, even if nobody opens the Web UI, add this setting to the service's existing Compose `environment` list:
+
+```yaml
+environment:
+  - FLCLASH_AUTO_START=true
+```
+
+The option defaults to off and requires a saved, valid `config.yaml` in the data volume.
 
 ### 3.2 Bypass Router Mode (Macvlan Dedicated IP)
 Using Docker Macvlan to assign a dedicated LAN IP to FlClash-web avoids host port conflicts (such as port 53 occupied by systemd-resolved) and seamlessly routes traffic for LAN devices.

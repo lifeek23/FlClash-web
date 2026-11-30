@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/metacubex/mihomo/config"
 )
 
 func TestWebSnapshotDefersRuleProviderContent(t *testing.T) {
@@ -74,6 +76,43 @@ func TestWebSnapshotDefersRuleProviderContent(t *testing.T) {
 	if readResponse.Code != http.StatusOK || readResponse.Body.String() != files[ruleCache] ||
 		readResponse.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("rule cache did not remain available to VFS after deferring snapshot content")
+	}
+}
+
+func TestWebCoreListenerIssue(t *testing.T) {
+	configMu.Lock()
+	previousConfig := currentConfig
+	currentConfig = &config.Config{
+		General: &config.General{Inbound: config.Inbound{MixedPort: 65535}},
+	}
+	configMu.Unlock()
+	previousRunning := isRunning.Load()
+	t.Cleanup(func() {
+		configMu.Lock()
+		currentConfig = previousConfig
+		configMu.Unlock()
+		isRunning.Store(previousRunning)
+	})
+
+	handler := newWebServerHandler(nil, "local")
+	for _, scenario := range []struct {
+		running bool
+		want    *corePortIssue
+	}{
+		{running: true, want: &corePortIssue{Kind: "mixed-port", Port: 65535, Protocol: "TCP"}},
+		{running: false},
+	} {
+		isRunning.Store(scenario.running)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/core/listener-status", nil))
+		var status struct{ Issue *corePortIssue }
+		if err := json.NewDecoder(response.Body).Decode(&status); err != nil {
+			t.Fatal(err)
+		}
+		if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" ||
+			!reflect.DeepEqual(status.Issue, scenario.want) {
+			t.Fatalf("running=%v: HTTP %d, issue %v, want %v", scenario.running, response.Code, status.Issue, scenario.want)
+		}
 	}
 }
 

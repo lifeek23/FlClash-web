@@ -19,7 +19,7 @@ const manifest = {
   assets: {[renderer]: entry, 'sqlite3.wasm': entry, [font]: {...entry, immutable: true}},
 };
 
-function start(assetMode, respond) {
+function start(assetMode, respondToMirror, {respondToLocal, schedule = setTimeout} = {}) {
   const calls = [];
   const window = {
     fetch: async (input, init) => {
@@ -28,13 +28,14 @@ function start(assetMode, respond) {
       calls.push({request, url});
       if (url.pathname === '/flclash-runtime.json') return Response.json({assetMode});
       if (url.pathname === '/flclash-assets.json') return Response.json(manifest);
-      if (url.origin !== origin && respond) return respond(request, url);
+      if (url.origin !== origin && respondToMirror) return respondToMirror(request, url);
+      if (url.origin === origin && respondToLocal) return respondToLocal(request, url);
       return new Response(bytes);
     },
   };
   runInNewContext(script, {
     window, document: {baseURI: `${origin}/`}, URL, Request, AbortController, Promise,
-    setTimeout: (callback, ms) => setTimeout(callback, ms === 900 ? 5 : ms), clearTimeout,
+    setTimeout: (callback, ms) => schedule(callback, ms === 900 ? 5 : ms), clearTimeout,
   });
   return {window, calls};
 }
@@ -89,4 +90,30 @@ test('a slow mirror is aborted after the local hedge succeeds', async () => {
   await window.fetch(`${origin}/${renderer}`);
   assert.equal(aborted, 2);
   assert.equal(calls.filter(call => call.url.origin === origin && call.url.pathname === `/${renderer}`).length, 1);
+});
+
+test('bundled assets can finish a slow download after the mirror fails', async () => {
+  const {window} = start('china', () => {
+    throw new TypeError('mirror unavailable');
+  }, {
+    schedule: (callback, ms) => setTimeout(callback, ms === 15000 ? 5 : ms),
+    respondToLocal: (request, url) => {
+      if (url.pathname !== `/${renderer}`) return new Response(bytes);
+      return new Response(new ReadableStream({
+        start(controller) {
+          const timer = setTimeout(() => {
+            controller.enqueue(bytes);
+            controller.close();
+          }, 25);
+          request.signal.addEventListener('abort', () => {
+            clearTimeout(timer);
+            controller.error(request.signal.reason);
+          }, {once: true});
+        },
+      }));
+    },
+  });
+  await window.__flclashPublicAssets.takeSqliteRuntime();
+  const response = await window.fetch(`${origin}/${renderer}`);
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
 });

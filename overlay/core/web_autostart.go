@@ -1,11 +1,17 @@
 package core
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"syscall"
 	"time"
+
+	"github.com/metacubex/mihomo/listener"
 )
 
 // savedCoreBootOps keeps the boot sequence testable without opening listeners.
@@ -65,5 +71,101 @@ func startSavedCoreAtBoot() {
 		return
 	}
 	webStartTimeMs.Store(time.Now().UnixMilli())
-	fmt.Fprintln(os.Stderr, "[FlClash-web] Saved proxy core started")
+	checked, err := checkSavedCoreListeners()
+	switch {
+	case err != nil:
+		fmt.Fprintf(os.Stderr, "[FlClash-web] Core autostart listener check failed: %v; dashboard remains available\n", err)
+	case !checked:
+		fmt.Fprintln(os.Stderr, "[FlClash-web] Saved proxy core start requested; no standard proxy ports configured to check")
+	default:
+		fmt.Fprintln(os.Stderr, "[FlClash-web] Saved proxy core started; configured standard TCP proxy ports are listening")
+	}
+}
+
+func checkSavedCoreListeners() (bool, error) {
+	configMu.Lock()
+	if currentConfig == nil || currentConfig.General == nil {
+		configMu.Unlock()
+		return false, fmt.Errorf("no active core configuration")
+	}
+	inbound := currentConfig.General.Inbound
+	active := *listener.GetPorts()
+	configMu.Unlock()
+
+	var mixedProtocol string
+	if inbound.MixedPort > 0 && active.MixedPort == 0 {
+		mixedProtocol = "TCP"
+	} else if inbound.MixedPort > 0 && active.MixedPort == inbound.MixedPort {
+		// Mihomo can retain the mixed TCP listener reference after closing it
+		// when binding the corresponding UDP port fails.
+		host := "127.0.0.1"
+		if inbound.AllowLan && inbound.BindAddress != "*" {
+			host = strings.Trim(inbound.BindAddress, "[]")
+			switch host {
+			case "", "0.0.0.0":
+				host = "127.0.0.1"
+			case "::":
+				host = "::1"
+			}
+		}
+		conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(active.MixedPort)), time.Second)
+		if err != nil {
+			active.MixedPort = 0
+			if errors.Is(err, syscall.ECONNREFUSED) {
+				mixedProtocol = "UDP"
+			}
+		} else {
+			_ = conn.Close()
+		}
+	}
+	checked, err := checkSavedCorePorts(listener.Ports{
+		Port: inbound.Port, SocksPort: inbound.SocksPort, MixedPort: inbound.MixedPort,
+		RedirPort: inbound.RedirPort, TProxyPort: inbound.TProxyPort,
+	}, active)
+	if issue, ok := err.(*corePortIssue); ok {
+		switch issue.Kind {
+		case "port":
+			issue.Protocol = "TCP"
+		case "mixed-port":
+			issue.Protocol = mixedProtocol
+		}
+	}
+	return checked, err
+}
+
+func checkSavedCorePorts(configured, active listener.Ports) (bool, error) {
+	checked := false
+	for _, port := range []struct {
+		name       string
+		configured int
+		active     int
+	}{
+		{"port", configured.Port, active.Port},
+		{"socks-port", configured.SocksPort, active.SocksPort},
+		{"mixed-port", configured.MixedPort, active.MixedPort},
+		{"redir-port", configured.RedirPort, active.RedirPort},
+		{"tproxy-port", configured.TProxyPort, active.TProxyPort},
+	} {
+		if port.configured <= 0 {
+			continue
+		}
+		if port.active != port.configured {
+			return false, &corePortIssue{Kind: port.name, Port: port.configured}
+		}
+		checked = true
+	}
+	return checked, nil
+}
+
+type corePortIssue struct {
+	Kind     string `json:"kind"`
+	Port     int    `json:"port"`
+	Protocol string `json:"protocol,omitempty"`
+}
+
+func (issue *corePortIssue) Error() string {
+	if issue.Protocol != "" {
+		return fmt.Sprintf("%s %s %d is not listening", issue.Kind, issue.Protocol, issue.Port)
+	}
+	return fmt.Sprintf("%s %d is not listening", issue.Kind, issue.Port)
 }

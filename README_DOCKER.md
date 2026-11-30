@@ -69,8 +69,16 @@ docker compose up -d
 ## 3 Best Practices
 
 ### 3.1 Configure Core Auto-start
-To ensure the proxy core starts automatically after container launch or server reboot without requiring manual activation via the Web UI:
-- Open the Web UI, navigate to **Tools** -> **General** -> **Startup & Background** -> enable **Auto Run**.
+Docker's `restart: unless-stopped` restarts the container when Docker starts unless it was manually stopped. The **Auto Run** switch under **Tools → General → Startup & Background** applies when the Web UI loads.
+
+To start the proxy core when the container starts, even if nobody opens the Web UI, add this setting to the service's existing Compose `environment` list:
+
+```yaml
+environment:
+  - FLCLASH_AUTO_START=true
+```
+
+The option defaults to off and requires a saved, valid `config.yaml` in the data volume.
 
 ### 3.2 Bypass Router Mode (Macvlan Dedicated IP)
 Using Docker Macvlan to assign a dedicated LAN IP to FlClash-web avoids host port conflicts (such as port 53 occupied by systemd-resolved) and seamlessly routes traffic for LAN devices.
@@ -210,8 +218,16 @@ docker compose up -d
 ## 3 最佳实践
 
 ### 3.1 配置核心自启动
-为确保容器启动或服务器重启后代理核心自动运行（无需每次手动进入 Web 界面点击启动）：
-- 打开 Web 界面，进入 **工具** -> **常规** -> **启动与后台** -> 勾选 **启用自动运行** 选项。
+`restart: unless-stopped` 让 Docker 在启动时恢复容器，手动停止过的容器除外。Web 界面的 **工具 → 常规 → 启动与后台 → 启用自动运行** 在打开面板时生效。
+
+如果希望容器一启动就拉起代理核心，即使没人打开面板，也请在现有 Compose 服务的 `environment` 列表中添加：
+
+```yaml
+environment:
+  - FLCLASH_AUTO_START=true
+```
+
+该选项默认关闭，启用时需要数据卷中已有有效的 `config.yaml`。
 
 ### 3.2 旁路由透明网关模式（Macvlan 独立 IP）
 通过 Docker Macvlan 网络为 FlClash-web 分配局域网独立 IP，可避免宿主机端口冲突（如 53 端口占用），轻松实现局域网内单台或多台设备无感透明分流。
