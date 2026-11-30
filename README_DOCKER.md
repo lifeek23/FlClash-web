@@ -19,7 +19,7 @@
 
 ## 1 Introduction
 
-[FlClash](https://github.com/chen08209/FlClash) is an excellent multi-platform proxy client, but it cannot be easily operated on headless environments such as Linux servers, NAS devices, or soft routers. **FlClash-web compiles the full Flutter UI natively into Flutter Web** (**without VNC or virtual desktop overhead**) and embeds it directly into the Go (Clash.Meta) core binary, delivering a standalone **single executable binary / single Docker container**. It offers minimal resource footprint, zero interaction lag, persistent background proxy execution when closing the browser, and server-side data persistence with zero code intrusion. GitHub Actions checks upstream every 6 hours and keeps build artifacts by default. Publishing is opt-in through `publish_beta`, which creates a beta image and GitHub prerelease without advancing `latest`.
+[FlClash](https://github.com/chen08209/FlClash) is an excellent multi-platform proxy client, but it cannot be easily operated on headless environments such as Linux servers, NAS devices, or soft routers. **FlClash-web compiles the full Flutter UI natively into Flutter Web** (**without VNC or virtual desktop overhead**) and embeds it directly into the Go (Clash.Meta) core binary, delivering a standalone **single executable binary / single Docker container**. It offers minimal resource footprint, zero interaction lag, persistent background proxy execution when closing the browser, and server-side data persistence with zero code intrusion. GitHub Actions checks upstream every 6 hours and keeps build artifacts by default. Publishing is opt-in through `publish_beta`, which publishes `beta-latest` testing images without creating a GitHub Release or advancing `latest`.
 
 ---
 
@@ -160,7 +160,7 @@ docker build \
 
 ## 1 项目介绍
 
-[FlClash](https://github.com/chen08209/FlClash) 是一款出色的跨平台代理客户端，但在 Linux 服务器、NAS 或软路由等无图形界面环境下难以远程使用。**本项目通过原生 Flutter Web 编译**（**非 VNC / 远程桌面方案**），将完整的 UI 界面直接内嵌至 Go (Clash.Meta) 核心中，实现**单个可执行文件 / 单个 Docker 容器**开箱即用。具备资源占用低、交互零延迟、浏览器关闭不影响后台代理运行、数据服务端持久化等优点，且代码零侵入；GitHub Actions 每 6 小时检测上游，默认仅构建并保存产物；手动勾选 `publish_beta` 才会发布 Beta 镜像和预发布版本，不更新 `latest`。
+[FlClash](https://github.com/chen08209/FlClash) 是一款出色的跨平台代理客户端，但在 Linux 服务器、NAS 或软路由等无图形界面环境下难以远程使用。**本项目通过原生 Flutter Web 编译**（**非 VNC / 远程桌面方案**），将完整的 UI 界面直接内嵌至 Go (Clash.Meta) 核心中，实现**单个可执行文件 / 单个 Docker 容器**开箱即用。具备资源占用低、交互零延迟、浏览器关闭不影响后台代理运行、数据服务端持久化等优点，且代码零侵入；GitHub Actions 每 6 小时检测上游，默认仅构建并保存产物；手动勾选 `publish_beta` 才会发布 `beta-latest` 测试镜像，不创建 GitHub Release，也不更新正式 `latest`。
 
 ---
 
@@ -304,8 +304,9 @@ revision maintained in this repository. Bump it before publishing another
 revision of the same upstream release. The official version is read from the
 selected upstream tag, not changed to manufacture a new fork release.
 The workflow builds test artifacts by default. Opt-in beta publication uses a
-`-beta` tag, marks the GitHub release as a prerelease, and never advances `latest`.
-Published beta versions are immutable, including when `force_build` is selected.
+`beta-latest` tag plus a versioned `-beta.<run-number>` tag and never advances
+`latest` or creates a GitHub Release. `beta-latest` follows the most recent opted-in
+test build; the run-number tag identifies a specific build.
 Images also receive a `sha-<full commit>` tag and OCI version/source/revision labels.
 
 Both source Docker builds and `build.sh` use Flutter 3.50.1 and Go 1.27.3, enable
