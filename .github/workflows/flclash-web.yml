@@ -13,10 +13,6 @@ on:
         description: 'Publish beta-latest testing images only (no GitHub Release)'
         default: false
         type: boolean
-      force_build:
-        description: 'Build even when this web revision already has a release'
-        default: false
-        type: boolean
   push:
     tags:
       - 'v*-web.*'
@@ -47,8 +43,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ inputs.upstream_tag || 'latest' }}
-          FORCE_BUILD: ${{ inputs.force_build || 'false' }}
-          PUBLISH_BETA: ${{ inputs.publish_beta || 'false' }}
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           REPOSITORY: ${{ github.repository }}
@@ -73,18 +67,7 @@ jobs:
           fi
           echo "target_tag=$UPSTREAM_TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          EXISTS="$(gh api "repos/${REPOSITORY}/releases/tags/v${VERSION}-beta" --jq .tag_name 2>/dev/null || true)"
-          if [ "$EVENT_NAME" != workflow_dispatch ] || [ "$PUBLISH_BETA" != true ]; then
-            echo 'should_build=true' >> "$GITHUB_OUTPUT"
-          elif [ "$EXISTS" = "v$VERSION-beta" ]; then
-            if [ "$FORCE_BUILD" = true ] || [ "$EVENT_NAME" = push ]; then
-              echo '::error::Published versions are immutable. Bump WEB_REVISION before publishing another build.'
-              exit 1
-            fi
-            echo 'should_build=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'should_build=true' >> "$GITHUB_OUTPUT"
-          fi
+          echo 'should_build=true' >> "$GITHUB_OUTPUT"
 
   build-binaries-and-web:
     needs: check-upstream
@@ -142,7 +125,7 @@ jobs:
 
   docker-publish:
     permissions:
-      contents: write
+      contents: read
       packages: write
     needs: [check-upstream, build-binaries-and-web]
     if: needs.check-upstream.outputs.should_build == 'true' && github.event_name == 'workflow_dispatch' && inputs.publish_beta == true
