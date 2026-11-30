@@ -357,8 +357,20 @@ def _apply_patches(backups, created_files):
     if dashboard_card.exists():
         content = dashboard_card.read_text(encoding="utf-8")
         import_anchor = "import 'package:fl_clash/views/dashboard/style.dart';\n"
-        chip_anchor = "                            dot: isStart,\n                          ),\n"
-        if content.count(import_anchor) != 1 or content.count(chip_anchor) != 1:
+        header_anchor = (
+            "                      DashboardCardHeader(\n"
+            "                        glyph: AppGlyphs.status,\n"
+            "                        title: appLocalizations.status,\n"
+            "                        leading: [\n"
+            "                          DashboardChip(\n"
+            "                            label: chipLabel,\n"
+            "                            tone: chipTone,\n"
+            "                            dot: isStart,\n"
+            "                          ),\n"
+            "                        ],\n"
+            "                      ),\n"
+        )
+        if content.count(import_anchor) != 1 or content.count(header_anchor) != 1:
             raise RuntimeError("Could not locate the current outbound status chip")
         save_original(backups, dashboard_card)
         dashboard_card.write_text(
@@ -367,10 +379,45 @@ def _apply_patches(backups, created_files):
                 import_anchor + "import 'package:fl_clash/web_shim/dashboard_listener_warning.dart';\n",
                 1,
             ).replace(
-                chip_anchor,
-                chip_anchor
-                + "                          if (isStart)\n"
-                + "                            const Flexible(child: DashboardListenerWarning()),\n",
+                header_anchor,
+                "                      DashboardListenerStatusHeader(\n"
+                "                        title: appLocalizations.status,\n"
+                "                        statusLabel: chipLabel,\n"
+                "                        statusTone: chipTone,\n"
+                "                        running: isStart,\n"
+                "                      ),\n",
+                1,
+            ),
+            encoding="utf-8",
+        )
+        dashboard_chips = dashboard_card.with_name("card.dart")
+        content = dashboard_chips.read_text(encoding="utf-8")
+        chip_options = (
+            "    this.dot = false,\n"
+            "    this.large = false,\n"
+            "  });\n\n"
+            "  final String label;\n"
+            "  final DashboardChipTone tone;\n"
+            "  final bool dot;\n"
+            "  final bool large;\n"
+        )
+        chip_padding = "      padding: EdgeInsets.symmetric(horizontal: large ? 12 : 10),"
+        if content.count(chip_options) != 1 or content.count(chip_padding) != 1:
+            raise RuntimeError("Could not locate the dashboard chip padding")
+        save_original(backups, dashboard_chips)
+        dashboard_chips.write_text(
+            content.replace(
+                chip_options,
+                chip_options.replace(
+                    "    this.large = false,\n",
+                    "    this.large = false,\n    this.horizontalPadding,\n",
+                ) + "  final double? horizontalPadding;\n",
+                1,
+            ).replace(
+                chip_padding,
+                "      padding: EdgeInsets.symmetric(\n"
+                "        horizontal: horizontalPadding ?? (large ? 12 : 10),\n"
+                "      ),",
                 1,
             ),
             encoding="utf-8",
