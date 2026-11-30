@@ -1,4 +1,4 @@
-name: Build & Publish FlClash-web
+name: Build & Test FlClash-web
 
 on:
   schedule:
@@ -9,6 +9,10 @@ on:
         description: 'Official FlClash tag (latest or e.g. v0.9.5)'
         default: 'latest'
         type: string
+      publish_beta:
+        description: 'Publish a beta image and prerelease (otherwise artifacts only)'
+        default: false
+        type: boolean
       force_build:
         description: 'Build even when this web revision already has a release'
         default: false
@@ -45,6 +49,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ inputs.upstream_tag || 'latest' }}
           FORCE_BUILD: ${{ inputs.force_build || 'false' }}
+          PUBLISH_BETA: ${{ inputs.publish_beta || 'false' }}
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           REPOSITORY: ${{ github.repository }}
@@ -69,8 +74,10 @@ jobs:
           fi
           echo "target_tag=$UPSTREAM_TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          EXISTS="$(gh api "repos/${REPOSITORY}/releases/tags/v${VERSION}" --jq .tag_name 2>/dev/null || true)"
-          if [ "$EXISTS" = "v$VERSION" ]; then
+          EXISTS="$(gh api "repos/${REPOSITORY}/releases/tags/v${VERSION}-beta" --jq .tag_name 2>/dev/null || true)"
+          if [ "$EVENT_NAME" != workflow_dispatch ] || [ "$PUBLISH_BETA" != true ]; then
+            echo 'should_build=true' >> "$GITHUB_OUTPUT"
+          elif [ "$EXISTS" = "v$VERSION-beta" ]; then
             if [ "$FORCE_BUILD" = true ] || [ "$EVENT_NAME" = push ]; then
               echo '::error::Published versions are immutable. Bump WEB_REVISION before publishing another build.'
               exit 1
@@ -136,7 +143,7 @@ jobs:
 
   docker-publish:
     needs: [check-upstream, build-binaries-and-web]
-    if: needs.check-upstream.outputs.should_build == 'true'
+    if: needs.check-upstream.outputs.should_build == 'true' && github.event_name == 'workflow_dispatch' && inputs.publish_beta == true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -174,11 +181,10 @@ jobs:
             ghcr.io/${{ github.repository_owner }}/flclash-web
             ${{ steps.dockerhub.outputs.enabled == 'true' && format('docker.io/{0}/flclash-web', secrets.DOCKERHUB_USERNAME) || '' }}
           tags: |
-            type=raw,value=${{ needs.build-binaries-and-web.outputs.version }}
+            type=raw,value=${{ needs.build-binaries-and-web.outputs.version }}-beta
             type=sha,format=long
-            type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v') }}
           labels: |
-            org.opencontainers.image.version=${{ needs.build-binaries-and-web.outputs.version }}
+            org.opencontainers.image.version=${{ needs.build-binaries-and-web.outputs.version }}-beta
       - name: Publish the same tested standalone binaries as multi-arch images
         uses: docker/build-push-action@v6
         with:
@@ -187,16 +193,17 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           build-args: |
-            VERSION=${{ needs.build-binaries-and-web.outputs.version }}
+            VERSION=${{ needs.build-binaries-and-web.outputs.version }}-beta
             VCS_REF=${{ github.sha }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-      - name: Publish versioned GitHub release after image publication
+      - name: Publish beta prerelease after image publication
         if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ needs.build-binaries-and-web.outputs.version }}
-          name: FlClash-web v${{ needs.build-binaries-and-web.outputs.version }}
+          tag_name: v${{ needs.build-binaries-and-web.outputs.version }}-beta
+          name: FlClash-web v${{ needs.build-binaries-and-web.outputs.version }} Beta
+          prerelease: true
           target_commitish: ${{ github.sha }}
           files: |
             dist/FlClash-web-${{ needs.build-binaries-and-web.outputs.version }}-linux-amd64.tar.gz
