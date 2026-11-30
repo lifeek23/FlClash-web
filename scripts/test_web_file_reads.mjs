@@ -55,19 +55,32 @@ async function command(binary, args, cwd, signal, timeout) {
   }
 }
 
-async function connectDevTools(profile, browser, output) {
-  for (let attempt = 0; attempt < 100; attempt++) {
+async function connectDevTools(profile, browser, output, startupError, signal) {
+  const deadline = Date.now() + 60000;
+  let lastError;
+  const failure = reason => new Error(`${reason} (pid=${browser.pid ?? 'not spawned'}, ` +
+    `exit=${browser.exitCode}, signal=${browser.signalCode})\n` +
+    `Last DevTools error: ${lastError?.message || 'none'}\nBrowser output:\n${output() || '(empty)'}`);
+  while (Date.now() < deadline) {
+    if (signal.aborted) throw failure('Chromium startup aborted');
+    if (startupError()) throw failure(`Chromium could not start: ${startupError()}`);
     if (browser.exitCode !== null || browser.signalCode !== null) {
-      throw new Error(`Chromium exited during startup\n${output()}`);
+      throw failure('Chromium exited during startup');
     }
     try {
       const file = await fs.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8');
       const port = Number(file.split('\n')[0]);
-      const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('DevTools port is not ready');
+      const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`,
+        {signal: AbortSignal.timeout(1500)})).json();
       const page = pages.find(item => item.type === 'page');
       if (page) {
         const ws = new WebSocket(page.webSocketDebuggerUrl);
-        await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+        await new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => { ws.close(); reject(new Error('DevTools WebSocket startup timed out')); }, 3000);
+          ws.onopen = () => { clearTimeout(timeout); resolve(); };
+          ws.onerror = () => { clearTimeout(timeout); ws.close(); reject(new Error('DevTools WebSocket startup failed')); };
+        });
         let sequence = 0;
         const pending = new Map();
         const fail = error => {
@@ -97,11 +110,11 @@ async function connectDevTools(profile, browser, output) {
         }};
       }
     } catch (error) {
-      if (attempt === 99) throw error;
+      lastError = error;
     }
     await sleep(100);
   }
-  throw new Error(`Chromium DevTools did not become ready\n${output()}`);
+  throw failure('Chromium DevTools did not become ready within 60 seconds');
 }
 
 const fixture=`
@@ -142,7 +155,10 @@ test('actual Dart Web adapters read ranges asynchronously without corrupting fil
     context.signal.addEventListener('abort', abortBrowser, {once: true});
     try {
       const dart = executable('DART_BIN', ['dart']);
-      const chrome = executable('CHROME_BIN', ['chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable']);
+      // Ubuntu runners can expose a chromium snap launcher whose private /tmp
+      // does not match Node's profile path. Prefer the installed Chrome binary.
+      const chrome = executable('CHROME_BIN', ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']);
+      context.diagnostic(`Browser executable: ${chrome}`);
       await fs.access(dart, fsConstants.X_OK);
       await fs.access(chrome, fsConstants.X_OK);
       await fs.mkdir(path.join(temporary, 'lib'));
@@ -177,7 +193,8 @@ dependencies:
       const port = server.address().port;
       const profile = path.join(temporary, 'browser-profile');
       browser = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage',
-        '--disable-gpu', '--disable-background-networking', `--user-data-dir=${profile}`,
+        '--disable-gpu', '--disable-background-networking', '--no-first-run',
+        '--no-default-browser-check', `--user-data-dir=${profile}`,
         '--remote-debugging-port=0', 'about:blank'], {
         detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -186,7 +203,8 @@ dependencies:
       for (const stream of [browser.stdout, browser.stderr]) {
         stream.on('data', chunk => { browserOutput = (browserOutput + chunk).slice(-20000); });
       }
-      debuggerConnection = await connectDevTools(profile, browser, () => String(browserError || browserOutput));
+      debuggerConnection = await connectDevTools(profile, browser, () => browserOutput,
+        () => browserError, context.signal);
       await debuggerConnection.call('Runtime.enable');
       await debuggerConnection.call('Page.navigate', {url: `http://127.0.0.1:${port}/`});
       let result;
