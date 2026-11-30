@@ -152,12 +152,25 @@ class WebFileSystem {
     return normPath == '/downloads' || normPath.startsWith('/downloads/');
   }
 
+  Future<void> initialize() async {
+    if (_initialized) return;
+    final snapshot = await JsBridge.takeInitialSnapshot();
+    if (_initialized) return;
+    _initialize(snapshot);
+  }
+
   void ensureInitialized() {
     if (_initialized) return;
+    _initialize(null);
+  }
+
+  void _initialize(Map<String, dynamic>? snapshot) {
     _initialized = true;
     _ensureLocalDirs();
     try {
-      final snap = JsBridge.syncJsonRequest('GET', '/api/fs/snapshot');
+      final snap = snapshot?['entries'] is List
+          ? snapshot!
+          : JsBridge.syncJsonRequest('GET', '/api/fs/snapshot');
       if (snap['entries'] is List) {
         for (final item in (snap['entries'] as List)) {
           if (item is! Map) continue;

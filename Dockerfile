@@ -5,15 +5,17 @@
 # ==============================================================================
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS web-builder
 
-ARG FLUTTER_VERSION=stable
-ARG SQLITE3_WASM_VERSION=3.7.0
+ARG FLUTTER_VERSION=3.50.1
+ARG FLCLASH_SOURCE_COMMIT
+RUN test -n "${FLCLASH_SOURCE_COMMIT}" || (echo "Pass --build-arg FLCLASH_SOURCE_COMMIT=<upstream git SHA>" >&2; exit 1)
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     git \
-     python3 \
+    python3 \
+    python3-brotli \
     unzip \
     xz-utils \
     zip \
@@ -23,31 +25,29 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ENV FLUTTER_HOME=/opt/flutter
 ENV PATH="${FLUTTER_HOME}/bin:${PATH}"
 RUN git clone --depth 1 --branch "${FLUTTER_VERSION}" https://github.com/flutter/flutter.git "${FLUTTER_HOME}" \
-    || (git clone --depth 1 --branch stable https://github.com/flutter/flutter.git "${FLUTTER_HOME}") \
     && flutter config --no-analytics --enable-web
 
 WORKDIR /workspace
 COPY scripts/ ./scripts/
+COPY WEB_REVISION ./WEB_REVISION
 COPY overlay/ ./overlay/
 COPY FlClash/ ./FlClash/
-
-# Download sqlite3.wasm for Drift Web SQLite engine if not already present
-RUN if [ ! -f /workspace/FlClash/web/sqlite3.wasm ]; then \
-      curl -fsSL "https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-${SQLITE3_WASM_VERSION}/sqlite3.wasm" \
-        -o /workspace/FlClash/web/sqlite3.wasm; \
-    fi
+RUN printf '%s\n' "${FLCLASH_SOURCE_COMMIT}" > /workspace/FlClash/.source-revision
 
 # Apply non-destructive Web adaptation & compile native Flutter Web bundle
 RUN python3 /workspace/scripts/prepare_web.py --apply \
     && cd /workspace/FlClash \
     && VER="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' pubspec.yaml | head -n 1)" \
     && flutter pub get \
-    && flutter build web --release --no-tree-shake-icons --dart-define=APP_ENV=stable --build-name="${VER:-0.9.5}"
+    && flutter build web --release --no-tree-shake-icons --web-content-hash --no-web-resources-cdn --dart-define=APP_ENV=stable --build-name="${VER}" \
+    && ENGINE_REVISION="$(flutter --version --machine | python3 -c 'import json,sys; print(json.load(sys.stdin)["engineRevision"])')" \
+    && SOURCE_COMMIT="$(cat /workspace/FlClash/.source-revision)" \
+    && python3 /workspace/scripts/optimize_web.py build/web --source-commit "${SOURCE_COMMIT}" --engine-revision "${ENGINE_REVISION}"
 
 # ==============================================================================
 # Stage 2: Build Go Core + Embedded Web Server Static Binary
 # ==============================================================================
-FROM --platform=$BUILDPLATFORM golang:bookworm AS core-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.3-bookworm AS core-builder
 
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
@@ -58,19 +58,28 @@ ENV GOTOOLCHAIN=auto \
 WORKDIR /workspace/FlClash/core
 COPY FlClash/build_config.yaml /workspace/FlClash/build_config.yaml
 COPY FlClash/pubspec.yaml /workspace/FlClash/pubspec.yaml
-COPY FlClash/core/ ./
+COPY --from=web-builder /workspace/FlClash/core/ ./
+COPY WEB_REVISION /workspace/WEB_REVISION
 COPY --from=web-builder /workspace/FlClash/build/web/ ./cmd/flclash-web/web_dist/
 
 RUN TAGS="$(sed -n 's/^tags: *//p' /workspace/FlClash/build_config.yaml || echo 'with_gvisor')" && \
     VER="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' /workspace/FlClash/pubspec.yaml | head -n 1)" && \
+    REV="$(cat /workspace/WEB_REVISION)" && \
+    go test -tags "${TAGS}" ./... && \
     CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
-    go build -trimpath -tags "${TAGS}" -ldflags "-w -s -X main.Version=${VER:-0.9.5}" \
+    go build -trimpath -tags "${TAGS}" -ldflags "-w -s -X main.Version=${VER}-web.${REV}" \
     -o /out/FlClash-web ./cmd/flclash-web
 
 # ==============================================================================
 # Stage 3: Single-Container Runtime Image (FlClash-web)
 # ==============================================================================
 FROM alpine:3.20
+
+ARG VERSION=dev
+ARG VCS_REF=unknown
+LABEL org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${VCS_REF}" \
+      org.opencontainers.image.source="https://github.com/lifeek23/FlClash-web"
 
 LABEL org.opencontainers.image.title="FlClash-web" \
       org.opencontainers.image.description="FlClash compiled to native Flutter Web with embedded Clash.Meta (Mihomo) core in a single binary/container"

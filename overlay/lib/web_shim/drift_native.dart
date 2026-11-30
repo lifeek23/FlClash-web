@@ -7,21 +7,36 @@ import 'package:path/path.dart' as p;
 import 'package:sqlite3/wasm.dart';
 
 import 'dart_io.dart';
+import 'js_bridge.dart';
 import 'vfs.dart';
 
-WasmSqlite3? _cachedSqlite3;
+Future<WasmSqlite3>? _sqliteRuntime;
 final InMemoryFileSystem _sharedSqliteVfs = InMemoryFileSystem();
 final Set<String> _seededSqlitePaths = {};
-bool _vfsRegistered = false;
 
-Future<WasmSqlite3> _getSqlite3() async {
-  if (_cachedSqlite3 != null) return _cachedSqlite3!;
-  final sqlite3 = await WasmSqlite3.loadFromUrl(Uri.parse('sqlite3.wasm'));
-  if (!_vfsRegistered) {
-    sqlite3.registerVirtualFileSystem(_sharedSqliteVfs, makeDefault: true);
-    _vfsRegistered = true;
+Future<WasmSqlite3> _getSqlite3() => _sqliteRuntime ??= _loadSqlite3();
+
+Future<WasmSqlite3> _loadSqlite3() async {
+  try {
+    final bytes = await JsBridge.takeSqliteRuntime();
+    if (bytes != null) {
+      try {
+        return _registerSqlite3(await WasmSqlite3.load(bytes));
+      } catch (_) {
+        // A failed prewarm can be retried through the local streaming loader.
+      }
+    }
+    return _registerSqlite3(
+      await WasmSqlite3.loadFromUrl(Uri.parse('sqlite3.wasm')),
+    );
+  } catch (_) {
+    _sqliteRuntime = null;
+    rethrow;
   }
-  _cachedSqlite3 = sqlite3;
+}
+
+WasmSqlite3 _registerSqlite3(WasmSqlite3 sqlite3) {
+  sqlite3.registerVirtualFileSystem(_sharedSqliteVfs, makeDefault: true);
   return sqlite3;
 }
 

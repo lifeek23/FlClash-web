@@ -1,9 +1,107 @@
 package core
 
 import (
+	"compress/gzip"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
+
+func TestWebSnapshotDefersRuleProviderContent(t *testing.T) {
+	previousDataDir := webDataDir
+	webDataDir = t.TempDir()
+	t.Cleanup(func() { webDataDir = previousDataDir })
+	files := map[string]string{
+		"profiles/providers/123/rules/rule-cache": "serialized rules",
+		"profiles/providers/123/proxies/provider": "proxy nodes",
+		"profiles/providers/other/rules/fallback": "different rule source",
+		"profiles/123.yaml":                       "profile content",
+		"database.sqlite":                         "profile metadata",
+		"shared_preferences.json":                 "application preferences",
+	}
+	for name, content := range files {
+		destination := filepath.Join(webDataDir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(destination, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := newWebServerHandler(nil, "local")
+	request := httptest.NewRequest(http.MethodGet, "/api/fs/snapshot", nil)
+	request.Header.Set("Accept-Encoding", "gzip")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || response.Header().Get("Content-Encoding") != "gzip" ||
+		response.Header().Get("Vary") != "Accept-Encoding" || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("snapshot returned HTTP %d, headers %v", response.Code, response.Header())
+	}
+	decoded, err := gzip.NewReader(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer decoded.Close()
+	var snapshot struct{ Entries []vfsEntry }
+	if err := json.NewDecoder(decoded).Decode(&snapshot); err != nil {
+		t.Fatal(err)
+	}
+	entries := make(map[string]vfsEntry)
+	for _, entry := range snapshot.Entries {
+		entries[entry.Path] = entry
+	}
+	const ruleCache = "profiles/providers/123/rules/rule-cache"
+	for name, content := range files {
+		entry, found := entries["/data/"+name]
+		if !found || entry.IsDir || entry.Size != int64(len(content)) || entry.MtimeMs == 0 {
+			t.Fatalf("snapshot lacks file metadata for %s: %+v", name, entry)
+		}
+		expected := base64.StdEncoding.EncodeToString([]byte(content))
+		if name == ruleCache {
+			expected = ""
+		}
+		if entry.ContentBase64 != expected {
+			t.Errorf("snapshot returned unexpected inline content for %s", name)
+		}
+	}
+	readResponse := httptest.NewRecorder()
+	handler.ServeHTTP(readResponse, httptest.NewRequest(http.MethodGet, "/api/fs/read?path=/data/"+ruleCache, nil))
+	if readResponse.Code != http.StatusOK || readResponse.Body.String() != files[ruleCache] ||
+		readResponse.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("rule cache did not remain available to VFS after deferring snapshot content")
+	}
+}
+
+func TestWebRuntimeConfig(t *testing.T) {
+	for _, mode := range []string{"", "local", "china", "invalid"} {
+		t.Run(mode, func(t *testing.T) {
+			handler := newWebServerHandler(nil, mode)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/flclash-runtime.json", nil))
+			if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-cache" {
+				t.Fatalf("runtime config returned HTTP %d, headers %v", response.Code, response.Header())
+			}
+			expected := "local"
+			if mode == "china" {
+				expected = mode
+			}
+			if got := response.Body.String(); got != `{"assetMode":"`+expected+`"}` {
+				t.Errorf("runtime config: got %q, want assetMode %q", got, expected)
+			}
+		})
+	}
+	handler := newWebServerHandler(nil, "china")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/nonexistent", nil))
+	if response.Code != http.StatusNotFound || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unknown API route returned HTTP %d, headers %v", response.Code, response.Header())
+	}
+}
 
 func TestPrioritizeRequestLanInterface(t *testing.T) {
 	tests := []struct {

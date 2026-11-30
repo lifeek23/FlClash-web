@@ -2,13 +2,18 @@ package main
 
 import (
 	"core"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
+	"strings"
 	"syscall"
 )
 
@@ -37,6 +42,58 @@ func defaultListenAddr() string {
 	return "0.0.0.0:80"
 }
 
+// Flutter hashes bundled data filenames just like fonts. Recover the original
+// geodata names for the native core, checking the build manifest before copying.
+func readEmbeddedGeoData(webFS fs.FS, name string) []byte {
+	if webFS == nil {
+		return nil
+	}
+	var manifest struct {
+		Version int `json:"version"`
+		Assets  map[string]struct {
+			SHA256 string `json:"sha256"`
+		} `json:"assets"`
+	}
+	if raw, err := fs.ReadFile(webFS, "flclash-assets.json"); err == nil {
+		_ = json.Unmarshal(raw, &manifest)
+	}
+	for _, root := range []string{"assets/assets/data/", "assets/data/"} {
+		// Retain compatibility with custom, unhashed web directories.
+		if data, err := fs.ReadFile(webFS, root+name); err == nil && len(data) > 0 {
+			return data
+		}
+		if manifest.Version != 1 {
+			continue
+		}
+		ext := filepath.Ext(name)
+		stem := strings.TrimSuffix(name, ext)
+		var candidates []string
+		for assetPath, entry := range manifest.Assets {
+			if len(entry.SHA256) != sha256.Size*2 {
+				continue
+			}
+			if _, err := hex.DecodeString(entry.SHA256); err != nil {
+				continue
+			}
+			if assetPath == root+stem+"."+entry.SHA256[:8]+ext {
+				candidates = append(candidates, assetPath)
+			}
+		}
+		sort.Strings(candidates)
+		for _, assetPath := range candidates {
+			data, err := fs.ReadFile(webFS, assetPath)
+			if err != nil || len(data) == 0 {
+				continue
+			}
+			digest := sha256.Sum256(data)
+			if hex.EncodeToString(digest[:]) == manifest.Assets[assetPath].SHA256 {
+				return data
+			}
+		}
+	}
+	return nil
+}
+
 func seedGeoDataFiles(dataDir string, webFS fs.FS) {
 	geoFiles := []string{"GEOIP.metadb", "ASN.mmdb", "GEOIP.dat", "GEOSITE.dat"}
 	for _, name := range geoFiles {
@@ -50,17 +107,9 @@ func seedGeoDataFiles(dataDir string, webFS fs.FS) {
 			_ = os.WriteFile(dst, data, 0o644)
 			continue
 		}
-		// 2. Check embedded Flutter Web assets (assets/assets/data/<name>)
-		if webFS != nil {
-			for _, assetPath := range []string{
-				"assets/assets/data/" + name,
-				"assets/data/" + name,
-			} {
-				if data, err := fs.ReadFile(webFS, assetPath); err == nil && len(data) > 0 {
-					_ = os.WriteFile(dst, data, 0o644)
-					break
-				}
-			}
+		// 2. Check embedded Flutter Web assets, including content-hashed names.
+		if data := readEmbeddedGeoData(webFS, name); len(data) > 0 {
+			_ = os.WriteFile(dst, data, 0o644)
 		}
 	}
 }
@@ -105,4 +154,3 @@ func main() {
 		os.Exit(1)
 	}
 }
-

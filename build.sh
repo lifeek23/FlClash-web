@@ -45,8 +45,9 @@ if [ -e "${FLCLASH_DIR}/.git" ]; then
 fi
 
 RAW_VERSION="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' "${FLCLASH_DIR}/pubspec.yaml" | head -n 1)"
-VERSION="${RAW_VERSION:-0.9.5}"
-echo "      FlClash version: ${VERSION}"
+UPSTREAM_VERSION="${RAW_VERSION:?Could not read upstream version}"
+VERSION="$(python3 "${ROOT_DIR}/scripts/release_version.py" "${UPSTREAM_VERSION}")"
+echo "      FlClash upstream: ${UPSTREAM_VERSION}; web release: ${VERSION}"
 
 # Ensure Clash.Meta submodule is initialized if building from git
 SUBMODULE_COMMIT="$(git -C "${FLCLASH_DIR}" ls-tree HEAD core/Clash.Meta 2>/dev/null | awk '{print $3}' || true)"
@@ -81,8 +82,14 @@ python3 "${ROOT_DIR}/scripts/prepare_web.py" --apply
 echo "[5/6] Running flutter build web --release (version: ${VERSION})..."
 pushd "${FLCLASH_DIR}" >/dev/null
 flutter pub get
-flutter build web --release --no-tree-shake-icons --dart-define=APP_ENV=stable --build-name="${VERSION}"
+flutter build web --release --no-tree-shake-icons --web-content-hash --no-web-resources-cdn --dart-define=APP_ENV=stable --build-name="${UPSTREAM_VERSION}"
 popd >/dev/null
+
+# Freeze public asset metadata and compression into the same bundle used by both builds.
+ENGINE_REVISION="$(flutter --version --machine | python3 -c 'import json,sys; print(json.load(sys.stdin)["engineRevision"])')"
+SOURCE_COMMIT="$(git -C "${FLCLASH_DIR}" rev-parse HEAD)"
+python3 "${ROOT_DIR}/scripts/optimize_web.py" "${FLCLASH_DIR}/build/web" \
+  --source-commit "${SOURCE_COMMIT}" --engine-revision "${ENGINE_REVISION}"
 
 # Copy compiled Flutter Web output into Go embed directory
 WEB_DIST_DIR="${FLCLASH_DIR}/core/cmd/flclash-web/web_dist"
@@ -97,6 +104,7 @@ TARGET_OS="${GOOS:-linux}"
 BUILD_ARCHS="${BUILD_ARCHS:-${GOARCH:-$(go env GOARCH)}}"
 
 pushd "${FLCLASH_DIR}/core" >/dev/null
+GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" go test -tags "${TAGS}" ./...
 for ARCH in ${BUILD_ARCHS}; do
   echo "      Compiling binary for ${TARGET_OS}/${ARCH}..."
   OUTPUT_BIN="${DIST_DIR}/FlClash-web-${TARGET_OS}-${ARCH}"
@@ -122,9 +130,11 @@ if [ -f "${DIST_DIR}/FlClash-web-${TARGET_OS}-${HOST_ARCH}" ]; then
   chmod +x "${DIST_DIR}/FlClash-web"
 fi
 
+printf '%s\n' "${VERSION}" > "${DIST_DIR}/VERSION"
+
 # Generate SHA256 checksums
 pushd "${DIST_DIR}" >/dev/null
-sha256sum FlClash-web-${VERSION}-* > "FlClash-web-${VERSION}-checksums.txt" 2>/dev/null || true
+sha256sum FlClash-web-${VERSION}-${TARGET_OS}-* > "FlClash-web-${VERSION}-checksums.txt" 2>/dev/null || true
 popd >/dev/null
 
 echo "========================================================"

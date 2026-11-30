@@ -3,6 +3,12 @@ import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:typed_data';
 
+@JS('window.__flclashWeb.takeInitialSnapshot')
+external JSPromise<JSString> _jsTakeInitialSnapshot();
+
+@JS('window.__flclashPublicAssets.takeSqliteRuntime')
+external JSPromise<JSUint8Array?> _jsTakeSqliteRuntime();
+
 @JS('window.__flclashWeb.asyncJsonRequest')
 external JSPromise<JSString> _jsAsyncJsonRequest(
   JSString method,
@@ -52,6 +58,25 @@ external JSString get _jsLocationHost;
 external JSAny? _jsWindowOpen(JSString url, JSString target);
 
 class JsBridge {
+  static Future<Map<String, dynamic>?> takeInitialSnapshot() async {
+    try {
+      final response = (await _jsTakeInitialSnapshot().toDart).toDart;
+      return response.isEmpty
+          ? null
+          : jsonDecode(response) as Map<String, dynamic>;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<Uint8List?> takeSqliteRuntime() async {
+    try {
+      return (await _jsTakeSqliteRuntime().toDart)?.toDart;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static String get wsProtocol =>
       _jsLocationProtocol.toDart == 'https:' ? 'wss:' : 'ws:';
 

@@ -30,6 +30,8 @@
 
 [更多截图](screenshots/)
 
+本 fork 的镜像版本沿用官方版本并增加 Web 修订号，例如 `0.9.5-web.1`。加载优化、镜像分流和自启动选项见[部署说明](docs/loading-optimizations.md)。
+
 ## 1 项目介绍
 
 [FlClash](https://github.com/chen08209/FlClash) 是一款出色的跨平台代理客户端，但在 Linux 服务器、NAS 或软路由等无图形界面环境下难以远程使用。**本项目通过原生 Flutter Web 编译**（**非 VNC / 远程桌面方案**），将完整的 UI 界面直接内嵌至 Go (Clash.Meta) 核心中，实现**单个可执行文件 / 单个 Docker 容器**开箱即用。具备资源占用低、交互零延迟、浏览器关闭不影响后台代理运行、数据服务端持久化等优点，且代码零侵入；配置了 GitHub Actions 每 6 小时自动检测上游 Releases 更新并全自动完成跨平台编译与 Docker 镜像发布。
@@ -43,7 +45,7 @@
 ```yaml
 services:
   flclash-web:
-    image: ghcr.io/libzonda/flclash-web:latest
+    image: ghcr.io/lifeek23/flclash-web:0.9.5-web.1
     container_name: flclash-web
     restart: unless-stopped
     ports:
@@ -108,7 +110,7 @@ docker network create -d macvlan \
 ```yaml
 services:
   flclash-web:
-    image: ghcr.io/libzonda/flclash-web:latest
+    image: ghcr.io/lifeek23/flclash-web:0.9.5-web.1
     container_name: flclash-web
     restart: unless-stopped
     networks:

@@ -8,10 +8,12 @@ Usage:
 """
 
 import argparse
+import base64
 import json
 import os
 import re
 import shutil
+import stat
 import sys
 from pathlib import Path
 
@@ -206,12 +208,20 @@ def dedupe_imports(text: str) -> str:
     return "".join(out_lines)
 
 
-def save_original(backups: dict, file_path: Path, created_files: list = None):
+def save_original(backups: dict, file_path: Path):
     rel = str(file_path.relative_to(FLCLASH_DIR))
-    if created_files is not None and rel in created_files:
-        return
     if rel not in backups and file_path.exists():
-        backups[rel] = file_path.read_text(encoding="utf-8")
+        backups[rel] = {
+            "base64": base64.b64encode(file_path.read_bytes()).decode("ascii"),
+            "mode": stat.S_IMODE(file_path.stat().st_mode),
+        }
+
+
+def remember_target(backups, created_files, path):
+    if path.exists():
+        save_original(backups, path)
+    else:
+        created_files.append(str(path.relative_to(FLCLASH_DIR)))
 
 
 def apply_patches():
@@ -221,6 +231,17 @@ def apply_patches():
 
     backups = {}
     created_files = []
+    try:
+        _apply_patches(backups, created_files)
+    except Exception:
+        write_manifest(backups, created_files)
+        revert_patches()
+        raise
+    write_manifest(backups, created_files)
+    print(f"[prepare_web] Successfully patched {len(backups)} files for Flutter Web build.")
+
+
+def _apply_patches(backups, created_files):
 
     # 0. Copy overlay files into FlClash directory if overlay exists
     if OVERLAY_DIR.exists():
@@ -230,10 +251,7 @@ def apply_patches():
                 rel_path = src_path.relative_to(OVERLAY_DIR)
                 dst_path = FLCLASH_DIR / rel_path
                 dst_path.parent.mkdir(parents=True, exist_ok=True)
-                if not dst_path.exists():
-                    created_files.append(str(dst_path.relative_to(FLCLASH_DIR)))
-                else:
-                    save_original(backups, dst_path)
+                remember_target(backups, created_files, dst_path)
                 shutil.copy2(src_path, dst_path)
 
     web_shim_dir = FLCLASH_DIR / "lib" / "web_shim"
@@ -253,9 +271,8 @@ def apply_patches():
     for fname in shared_shim_files:
         src = web_shim_dir / fname
         dst = rust_api_lib / fname
-        save_original(backups, dst)
+        remember_target(backups, created_files, dst)
         shutil.copyfile(src, dst)
-        created_files.append(str(dst.relative_to(FLCLASH_DIR)))
 
         # Replace web_shim/<fname> with a re-export of package:rust_api/<fname>
         save_original(backups, src)
@@ -264,7 +281,7 @@ def apply_patches():
     # Copy rust_api.dart into plugins/rust_api/lib/rust_api.dart
     rust_api_main_src = web_shim_dir / "rust_api.dart"
     rust_api_main_dst = rust_api_lib / "rust_api.dart"
-    save_original(backups, rust_api_main_dst)
+    remember_target(backups, created_files, rust_api_main_dst)
     shutil.copyfile(rust_api_main_src, rust_api_main_dst)
 
     save_original(backups, rust_api_main_src)
@@ -272,7 +289,7 @@ def apply_patches():
 
     # Update plugins/rust_api/lib/editor.dart
     rust_api_editor_entry = rust_api_lib / "editor.dart"
-    save_original(backups, rust_api_editor_entry)
+    remember_target(backups, created_files, rust_api_editor_entry)
     rust_api_editor_entry.write_text("export 'rust_api_editor.dart';\n", encoding="utf-8")
 
     # Update plugins/rust_api/lib/window.dart
@@ -312,6 +329,27 @@ def apply_patches():
     if sys_fonts_path.exists():
         save_original(backups, sys_fonts_path)
         sys_fonts_path.write_text(WEB_SYSTEM_FONTS_DART, encoding="utf-8")
+
+    # The web shims cannot take a native file lock or install certificate roots.
+    startup_path = FLCLASH_DIR / "lib" / "bootstrap.dart"
+    if startup_path.exists():
+        content = startup_path.read_text(encoding="utf-8")
+        target = "if (!system.isDesktop || await singleInstanceLock.acquire()) {"
+        if target in content:
+            save_original(backups, startup_path)
+            content = "import 'package:flutter/foundation.dart' show kIsWeb;\n\n" + content
+            startup_path.write_text(
+                content.replace(target, "if (kIsWeb || !system.isDesktop || await singleInstanceLock.acquire()) {", 1),
+                encoding="utf-8",
+            )
+
+    main_path = FLCLASH_DIR / "lib" / "main.dart"
+    if main_path.exists():
+        content = main_path.read_text(encoding="utf-8")
+        target = "        await FlClashHttpOverrides.trustCoreRoots();\n"
+        if target in content:
+            save_original(backups, main_path)
+            main_path.write_text(content.replace(target, "", 1), encoding="utf-8")
 
     # 4. Patch serviceStartTime() in lib/providers/actions/setup.dart so reconnecting browsers resume server state
     setup_action_path = FLCLASH_DIR / "lib" / "providers" / "actions" / "setup.dart"
@@ -829,12 +867,13 @@ def apply_patches():
             dart_file.write_text(modified, encoding="utf-8")
             patched_count += 1
 
+
+def write_manifest(backups, created_files):
     manifest_data = {
         "backups": backups,
         "created_files": created_files,
     }
     BACKUP_MANIFEST.write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
-    print(f"[prepare_web] Successfully patched {len(backups)} files for Flutter Web build.")
 
 
 def revert_patches():
@@ -848,28 +887,18 @@ def revert_patches():
 
     created_set = set(created_files)
     for rel_path in created_files:
-        target = FLCLASH_DIR / rel_path
-        if target.exists():
-            try:
-                target.unlink()
-            except Exception:
-                pass
+        (FLCLASH_DIR / rel_path).unlink(missing_ok=True)
 
     for rel_path, original_content in backups.items():
         if rel_path in created_set:
             continue
         target = FLCLASH_DIR / rel_path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(original_content, encoding="utf-8")
-
-    # Clean up overlay / temporary directories
-    for d in [
-        FLCLASH_DIR / "lib" / "web_shim",
-        FLCLASH_DIR / "core" / "cmd" / "flclash-web",
-        FLCLASH_DIR / "web",
-    ]:
-        if d.exists():
-            shutil.rmtree(d, ignore_errors=True)
+        if isinstance(original_content, str):
+            target.write_text(original_content, encoding="utf-8")
+        else:
+            target.write_bytes(base64.b64decode(original_content["base64"], validate=True))
+            target.chmod(original_content["mode"])
 
     BACKUP_MANIFEST.unlink()
     print(f"[prepare_web] Reverted {len(backups)} files to clean upstream state.")

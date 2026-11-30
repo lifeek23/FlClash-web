@@ -51,7 +51,32 @@
     }
   </style>
   <script>
+    async function readSnapshot() {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      try {
+        const response = await fetch('/api/fs/snapshot', {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        return {text: response.ok ? await response.text() : '', receivedAt: performance.now()};
+      } catch (_) {
+        return {text: '', receivedAt: performance.now()};
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+    let initialSnapshot = readSnapshot();
+
     window.__flclashWeb = {
+      takeInitialSnapshot: async function() {
+        const pending = initialSnapshot;
+        initialSnapshot = null;
+        if (!pending) return '';
+        const snapshot = await pending;
+        return snapshot.text && performance.now() - snapshot.receivedAt > 5000
+          ? (await readSnapshot()).text : snapshot.text;
+      },
       bytesToBase64: function(bytes) {
         let binary = '';
         const len = bytes.byteLength;
@@ -245,7 +270,8 @@
     <div class="spinner"></div>
     <div>Loading FlClash-web...</div>
   </div>
-  <script src="flutter_bootstrap.js" async></script>
+  <script src="flclash-public-assets.js" defer></script>
+  <script src="flutter_bootstrap.js" defer></script>
 </body>
 </html>
 

@@ -3,6 +3,11 @@
 FROM alpine:3.20
 
 ARG TARGETARCH=amd64
+ARG VERSION=dev
+ARG VCS_REF=unknown
+LABEL org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${VCS_REF}" \
+      org.opencontainers.image.source="https://github.com/lifeek23/FlClash-web"
 LABEL org.opencontainers.image.title="FlClash-web" \
       org.opencontainers.image.description="FlClash compiled to native Flutter Web with embedded Clash.Meta (Mihomo) core in a single binary/container"
 

@@ -30,6 +30,8 @@
 
 [More Screenshots](screenshots/)
 
+This fork retains the official version with a Web revision, for example `0.9.5-web.1`. See [loading and deployment](docs/loading-optimizations.md) for resource routing, caching and core autostart.
+
 ## 1 Introduction
 
 [FlClash](https://github.com/chen08209/FlClash) is an excellent multi-platform proxy client, but it cannot be easily operated on headless environments such as Linux servers, NAS devices, or soft routers. **FlClash-web compiles the full Flutter UI natively into Flutter Web** (**without VNC or virtual desktop overhead**) and embeds it directly into the Go (Clash.Meta) core binary, delivering a standalone **single executable binary / single Docker container**. It offers minimal resource footprint, zero interaction lag, persistent background proxy execution when closing the browser, and server-side data persistence with zero code intrusion. GitHub Actions automatically monitors upstream releases every 6 hours and triggers cross-platform multi-arch builds and Docker publishing.
@@ -43,7 +45,7 @@ Create a `docker-compose.yml` file:
 ```yaml
 services:
   flclash-web:
-    image: ghcr.io/libzonda/flclash-web:latest
+    image: ghcr.io/lifeek23/flclash-web:0.9.5-web.1
     container_name: flclash-web
     restart: unless-stopped
     ports:
@@ -108,7 +110,7 @@ Create `docker-compose.yml` (assuming assigned IP is `192.168.1.200`):
 ```yaml
 services:
   flclash-web:
-    image: ghcr.io/libzonda/flclash-web:latest
+    image: ghcr.io/lifeek23/flclash-web:0.9.5-web.1
     container_name: flclash-web
     restart: unless-stopped
     networks:

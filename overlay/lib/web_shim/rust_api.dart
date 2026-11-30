@@ -34,6 +34,7 @@ class RustLib {
   bool get initialized => _initialized;
 
   static Future<void> init() async {
+    await WebFileSystem.instance.initialize();
     instance._initialized = true;
   }
 }

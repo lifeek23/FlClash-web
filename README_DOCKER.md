@@ -1,22 +1,21 @@
 <div align="center">
-  <img src="https://raw.githubusercontent.com/libzonda/FlClash-web/main/icon.png" alt="FlClash-web" width="128">
-  <h1><a href="https://github.com/libzonda/FlClash-web">FlClash-web</a></h1>
+  <img src="https://raw.githubusercontent.com/lifeek23/FlClash-web/main/icon.png" alt="FlClash-web" width="128">
+  <h1><a href="https://github.com/lifeek23/FlClash-web">FlClash-web</a></h1>
   <p>A Flutter Web build of <a href="https://github.com/chen08209/FlClash">FlClash</a></p>
   <p>
-    <a href="https://github.com/libzonda/FlClash-web/actions/workflows/flclash-web.yml"><img src="https://img.shields.io/github/actions/workflow/status/libzonda/FlClash-web/flclash-web.yml?style=flat-square&logo=githubactions&label=build" alt="GitHub Actions Build"></a>
-    <a href="https://hub.docker.com/r/libzonda/flclash-web"><img src="https://img.shields.io/docker/pulls/libzonda/flclash-web?style=flat-square&logo=docker" alt="Docker Pulls"></a>
+    <a href="https://github.com/lifeek23/FlClash-web/actions/workflows/flclash-web.yml"><img src="https://img.shields.io/github/actions/workflow/status/lifeek23/FlClash-web/flclash-web.yml?style=flat-square&logo=githubactions&label=build" alt="GitHub Actions Build"></a>
     <a href="https://flutter.dev/multi-platform/web"><img src="https://img.shields.io/badge/flutter-web-02569B?style=flat-square&logo=flutter" alt="Flutter Web"></a>
     <a href="https://go.dev/"><img src="https://img.shields.io/badge/go-1.27+-00ADD8?style=flat-square&logo=go" alt="Go"></a>
-    <a href="https://github.com/libzonda/FlClash-web/releases"><img src="https://img.shields.io/badge/arch-amd64%20%7C%20arm64-brightgreen?style=flat-square" alt="Architecture"></a>
-    <a href="https://github.com/libzonda/FlClash-web/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="License"></a>
+    <a href="https://github.com/lifeek23/FlClash-web/releases"><img src="https://img.shields.io/badge/arch-amd64%20%7C%20arm64-brightgreen?style=flat-square" alt="Architecture"></a>
+    <a href="https://github.com/lifeek23/FlClash-web/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="License"></a>
   </p>
   <p>
-    <img src="https://raw.githubusercontent.com/libzonda/FlClash-web/main/screenshots/01.png" width="75%" alt="FlClash-web Desktop" />
-    <img src="https://raw.githubusercontent.com/libzonda/FlClash-web/main/screenshots/phone01.jpg" width="21%" alt="FlClash-web Mobile" />
+    <img src="https://raw.githubusercontent.com/lifeek23/FlClash-web/main/screenshots/01.png" width="75%" alt="FlClash-web Desktop" />
+    <img src="https://raw.githubusercontent.com/lifeek23/FlClash-web/main/screenshots/phone01.jpg" width="21%" alt="FlClash-web Mobile" />
   </p>
 </div>
 
-[More Screenshots / 更多截图](https://github.com/libzonda/FlClash-web/tree/main/screenshots)
+[More Screenshots / 更多截图](https://github.com/lifeek23/FlClash-web/tree/main/screenshots)
 
 ## 1 Introduction
 
@@ -31,7 +30,7 @@ Create a `docker-compose.yml` file:
 ```yaml
 services:
   flclash-web:
-    image: libzonda/flclash-web:latest
+    image: ghcr.io/lifeek23/flclash-web:0.9.5-web.1
     container_name: flclash-web
     restart: unless-stopped
     ports:
@@ -96,7 +95,7 @@ Create `docker-compose.yml` (assuming assigned IP is `192.168.1.200`):
 ```yaml
 services:
   flclash-web:
-    image: libzonda/flclash-web:latest
+    image: ghcr.io/lifeek23/flclash-web:0.9.5-web.1
     container_name: flclash-web
     restart: unless-stopped
     networks:
@@ -136,18 +135,23 @@ No local Flutter or Go development environment is required. You can build the co
 
 ```bash
 # 1. Clone repository with submodules
-git clone --recursive https://github.com/libzonda/flclash-web.git
+git clone --recursive https://github.com/lifeek23/flclash-web.git
 cd flclash-web
 
-# 2. Build Docker image (automatically pulls and builds upstream's latest stable tag)
-docker build -t flclash-web:latest .
+# 2. Build the checked-out official upstream revision with this fork's overlays
+docker build \
+  --build-arg FLCLASH_SOURCE_COMMIT="$(git -C FlClash rev-parse HEAD)" \
+  --build-arg VERSION="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' FlClash/pubspec.yaml)-web.$(cat WEB_REVISION)" \
+  --build-arg VCS_REF="$(git rev-parse HEAD)" \
+  -t flclash-web:local .
 ```
 
 ---
 
 ## License & Acknowledgments
 
-- This project is licensed under the [GPL-3.0 License](https://github.com/libzonda/FlClash-web/blob/main/LICENSE).
+- This fork is based on [libzonda/FlClash-web](https://github.com/libzonda/FlClash-web).
+- This project is licensed under the [GPL-3.0 License](https://github.com/lifeek23/FlClash-web/blob/main/LICENSE).
 - Special thanks to the upstream project [FlClash](https://github.com/chen08209/FlClash) and its author [chen08209](https://github.com/chen08209).
 
 ---
@@ -167,7 +171,7 @@ docker build -t flclash-web:latest .
 ```yaml
 services:
   flclash-web:
-    image: libzonda/flclash-web:latest
+    image: ghcr.io/lifeek23/flclash-web:0.9.5-web.1
     container_name: flclash-web
     restart: unless-stopped
     ports:
@@ -232,7 +236,7 @@ docker network create -d macvlan \
 ```yaml
 services:
   flclash-web:
-    image: libzonda/flclash-web:latest
+    image: ghcr.io/lifeek23/flclash-web:0.9.5-web.1
     container_name: flclash-web
     restart: unless-stopped
     networks:
@@ -272,17 +276,63 @@ networks:
 
 ```bash
 # 1. 克隆代码（递归拉取子模块）
-git clone --recursive https://github.com/libzonda/flclash-web.git
+git clone --recursive https://github.com/lifeek23/flclash-web.git
 cd flclash-web
 
-# 2. 一键构建 Docker 镜像（自动拉取上游最新稳定 Tag 编译）
-docker build -t flclash-web:latest .
+# 2. 构建已检出的官方上游版本，应用本 fork 的适配与加载优化
+docker build \
+  --build-arg FLCLASH_SOURCE_COMMIT="$(git -C FlClash rev-parse HEAD)" \
+  --build-arg VERSION="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' FlClash/pubspec.yaml)-web.$(cat WEB_REVISION)" \
+  --build-arg VCS_REF="$(git rev-parse HEAD)" \
+  -t flclash-web:local .
 ```
 
 ---
 
 ## 开源协议与致谢
 
-- 本项目基于 [GPL-3.0 License](https://github.com/libzonda/FlClash-web/blob/main/LICENSE) 开源。
+- 本 fork 基于 [libzonda/FlClash-web](https://github.com/libzonda/FlClash-web)。
+- 本项目基于 [GPL-3.0 License](https://github.com/lifeek23/FlClash-web/blob/main/LICENSE) 开源。
 - 特别感谢原项目 [FlClash](https://github.com/chen08209/FlClash) 及其作者 [chen08209](https://github.com/chen08209)。
 
+
+## Fork builds and immutable versions
+
+This fork retains the official FlClash version and adds a web revision:
+`0.9.5-web.1`, `0.9.5-web.2`, etc. `WEB_REVISION` is the positive integer
+revision maintained in this repository. Bump it before publishing another
+revision of the same upstream release. The official version is read from the
+selected upstream tag, not changed to manufacture a new fork release.
+The workflow refuses to overwrite an existing GitHub release, including when
+`force_build` is selected. Images also receive a `sha-<full commit>` tag and OCI
+version/source/revision labels. Use a version or digest for reproducible deployments;
+`latest` is only advanced by a default-branch or version-tag publication.
+
+Both source Docker builds and `build.sh` use Flutter 3.50.1 and Go 1.27.3, enable
+Flutter's content-hashed filenames, and embed the same integrity manifest and
+Brotli/gzip variants. Compression is performed during the build, with no Python,
+Brotli encoder, Nginx, or compression sidecar required in the runtime image.
+`Dockerfile.prebuilt` packages the binaries produced by `build.sh` and is used by CI.
+
+For a local standalone build, install `python3-brotli` alongside Flutter/Go, then run:
+
+```sh
+git submodule update --init --recursive
+FLCLASH_TAG=v0.9.5 BUILD_ARCHS="amd64 arm64" ./build.sh
+```
+
+For a complete source Docker build, initialize the submodules first and pass the
+actual upstream revision so the browser can select matching public resources:
+
+```sh
+docker build \
+  --build-arg FLCLASH_SOURCE_COMMIT="$(git -C FlClash rev-parse HEAD)" \
+  --build-arg VERSION="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' FlClash/pubspec.yaml)-web.$(cat WEB_REVISION)" \
+  --build-arg VCS_REF="$(git rev-parse HEAD)" \
+  -t flclash-web:local .
+```
+
+The Docker build copies the **patched** core from its web-builder stage. It does
+not compile an unpatched host copy of the upstream core. SQLite is supplied by the
+overlay, avoiding an unnecessary download and ensuring both build paths use the
+same bytes.

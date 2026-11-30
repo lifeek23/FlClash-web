@@ -1,6 +1,6 @@
 services:
   flclash-web:
-    image: ghcr.io/libzonda/flclash-web:latest
+    image: ghcr.io/lifeek23/flclash-web:0.9.5-web.1
     container_name: flclash-web
     restart: unless-stopped
     ports:

@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -337,13 +338,21 @@ func handleFsInterfaces(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func shouldInlineSnapshotFile(name string, size int64) bool {
+func shouldInlineSnapshotFile(relativePath string, size int64) bool {
 	if size > 2*1024*1024 {
 		return false
 	}
-	lower := strings.ToLower(name)
+	lower := strings.ToLower(relativePath)
 	if strings.HasSuffix(lower, ".metadb") || strings.HasSuffix(lower, ".mmdb") || strings.HasSuffix(lower, ".dat") {
 		return false
+	}
+	const profileProviders = "profiles/providers/"
+	if remainder, ok := strings.CutPrefix(relativePath, profileProviders); ok {
+		profileID, providerPath, _ := strings.Cut(remainder, "/")
+		if profileID != "" && strings.IndexFunc(profileID, func(r rune) bool { return r < '0' || r > '9' }) < 0 &&
+			strings.HasPrefix(providerPath, "rules/") {
+			return false
+		}
 	}
 	return true
 }
@@ -380,7 +389,7 @@ func handleFsSnapshot(w http.ResponseWriter, r *http.Request) {
 			Size:    info.Size(),
 			MtimeMs: info.ModTime().UnixMilli(),
 		}
-		if !d.IsDir() && shouldInlineSnapshotFile(d.Name(), info.Size()) {
+		if !d.IsDir() && shouldInlineSnapshotFile(slashRel, info.Size()) {
 			if data, err := os.ReadFile(path); err == nil {
 				entry.ContentBase64 = base64.StdEncoding.EncodeToString(data)
 			}
@@ -405,7 +414,16 @@ func handleFsSnapshot(w http.ResponseWriter, r *http.Request) {
 		"networkInterfaces": collectNetworkInterfaces(),
 		"entries":           entries,
 	}
+	w.Header().Add("Vary", "Accept-Encoding")
 	w.Header().Set("Content-Type", "application/json")
+	preferences := readWebEncodingPreferences(r.Header)
+	if quality := preferences.quality("gzip"); quality > 0 && quality >= preferences.quality("identity") {
+		w.Header().Set("Content-Encoding", "gzip")
+		compressed := gzip.NewWriter(w)
+		_ = json.NewEncoder(compressed).Encode(resp)
+		_ = compressed.Close()
+		return
+	}
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
@@ -929,9 +947,28 @@ func StartWebServer(opts WebServerOptions) error {
 	_ = os.MkdirAll(filepath.Join(webDataDir, ".tmp"), 0o755)
 
 	installWebEventSink()
+	startSavedCoreAtBoot()
 
+	var staticFS fs.FS
+	if opts.WebDir != "" {
+		if info, err := os.Stat(opts.WebDir); err == nil && info.IsDir() {
+			staticFS = os.DirFS(opts.WebDir)
+		}
+	}
+	if staticFS == nil {
+		staticFS = opts.EmbeddedFS
+	}
+
+	handler := newWebServerHandler(staticFS, os.Getenv("FLCLASH_RESOURCE_MODE"))
+	log.Infoln("[FlClash-web] Web UI & Core Server listening on http://%s (data-dir: %s)", opts.ListenAddr, webDataDir)
+	return http.ListenAndServe(opts.ListenAddr, handler)
+}
+
+func newWebServerHandler(staticFS fs.FS, resourceMode string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws/core", handleWebSocketCore)
+	mux.HandleFunc("/api", webNotFound)
+	mux.HandleFunc("/api/", webNotFound)
 	mux.HandleFunc("/api/fs/snapshot", handleFsSnapshot)
 	mux.HandleFunc("/api/fs/interfaces", handleFsInterfaces)
 	mux.HandleFunc("/api/fs/stat", handleFsStat)
@@ -942,42 +979,12 @@ func StartWebServer(opts WebServerOptions) error {
 	mux.HandleFunc("/api/fs/rename", handleFsRename)
 	mux.HandleFunc("/api/fs/copy", handleFsCopy)
 	mux.HandleFunc("/api/http-proxy", handleHttpProxy)
-
-	var staticFS fs.FS
-	if opts.WebDir != "" {
-		if info, err := os.Stat(opts.WebDir); err == nil && info.IsDir() {
-			staticFS = os.DirFS(opts.WebDir)
+	mux.HandleFunc("/flclash-runtime.json", webRuntimeConfigHandler(resourceMode))
+	mux.Handle("/", newWebAssetHandler(staticFS))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
 		}
-	}
-	if staticFS == nil && opts.EmbeddedFS != nil {
-		staticFS = opts.EmbeddedFS
-	}
-
-	fileServer := http.FileServer(http.FS(staticFS))
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if staticFS == nil {
-			http.Error(w, "FlClash-web static assets not found", http.StatusNotFound)
-			return
-		}
-		cleanPath := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
-		if cleanPath == "" || cleanPath == "." {
-			cleanPath = "index.html"
-		}
-		if _, err := fs.Stat(staticFS, cleanPath); err != nil {
-			indexBytes, readErr := fs.ReadFile(staticFS, "index.html")
-			if readErr == nil {
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(indexBytes)
-				return
-			}
-		}
-		if strings.HasSuffix(cleanPath, ".wasm") {
-			w.Header().Set("Content-Type", "application/wasm")
-		}
-		fileServer.ServeHTTP(w, r)
+		mux.ServeHTTP(w, r)
 	})
-
-	log.Infoln("[FlClash-web] Web UI & Core Server listening on http://%s (data-dir: %s)", opts.ListenAddr, webDataDir)
-	return http.ListenAndServe(opts.ListenAddr, mux)
 }
