@@ -22,8 +22,7 @@ on:
       - 'v*-web.*'
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 concurrency:
   group: flclash-release-${{ github.ref }}
@@ -142,6 +141,9 @@ jobs:
           retention-days: 7
 
   docker-publish:
+    permissions:
+      contents: write
+      packages: write
     needs: [check-upstream, build-binaries-and-web]
     if: needs.check-upstream.outputs.should_build == 'true' && github.event_name == 'workflow_dispatch' && inputs.publish_beta == true
     runs-on: ubuntu-latest
