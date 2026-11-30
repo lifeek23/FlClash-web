@@ -65,7 +65,8 @@ COPY --from=web-builder /workspace/FlClash/build/web/ ./cmd/flclash-web/web_dist
 RUN TAGS="$(sed -n 's/^tags: *//p' /workspace/FlClash/build_config.yaml || echo 'with_gvisor')" && \
     VER="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' /workspace/FlClash/pubspec.yaml | head -n 1)" && \
     REV="$(cat /workspace/WEB_REVISION)" && \
-    go test -tags "${TAGS}" ./... && \
+    go test -tags "${TAGS}" -skip '^TestUpdateConfigServesTheControllerBehindTheSecretItWasGiven$' ./... && \
+    go test -count=1 -tags "${TAGS}" -run '^TestUpdateConfigServesTheControllerBehindTheSecretItWasGiven$' . && \
     CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
     go build -trimpath -tags "${TAGS}" -ldflags "-w -s -X main.Version=${VER}-web.${REV}" \
     -o /out/FlClash-web ./cmd/flclash-web

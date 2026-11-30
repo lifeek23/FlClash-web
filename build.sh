@@ -104,7 +104,11 @@ TARGET_OS="${GOOS:-linux}"
 BUILD_ARCHS="${BUILD_ARCHS:-${GOARCH:-$(go env GOARCH)}}"
 
 pushd "${FLCLASH_DIR}/core" >/dev/null
-GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" go test -tags "${TAGS}" ./...
+# Upstream unit tests enqueue asynchronous, process-global controller teardown.
+# Keep the listener integration test in a fresh process so an earlier test
+# cannot close its server. Both commands together execute the complete suite.
+GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" go test -tags "${TAGS}" -skip '^TestUpdateConfigServesTheControllerBehindTheSecretItWasGiven$' ./...
+GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" go test -count=1 -tags "${TAGS}" -run '^TestUpdateConfigServesTheControllerBehindTheSecretItWasGiven$' .
 for ARCH in ${BUILD_ARCHS}; do
   echo "      Compiling binary for ${TARGET_OS}/${ARCH}..."
   OUTPUT_BIN="${DIST_DIR}/FlClash-web-${TARGET_OS}-${ARCH}"
