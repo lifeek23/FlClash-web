@@ -224,6 +224,105 @@ def remember_target(backups, created_files, path):
         created_files.append(str(path.relative_to(FLCLASH_DIR)))
 
 
+ASYNC_FILE_PATCHES = {
+    'lib/common/task.dart': [
+        (
+            "Future<String?> readTextFileTask(String path) {\n"
+            "  return compute(_readTextFile, path);\n"
+            "}\n\n"
+            "String? _readTextFile(String path) {\n"
+            "  final file = File(path);\n"
+            "  if (!file.existsSync()) {\n"
+            "    return null;\n"
+            "  }\n"
+            "  return utf8.decode(file.readAsBytesSync());\n"
+            "}",
+            "Future<String?> readTextFileTask(String path) async {\n"
+            "  final file = File(path);\n"
+            "  if (!await file.exists()) {\n"
+            "    return null;\n"
+            "  }\n"
+            "  return file.readAsString();\n"
+            "}",
+        ),
+    ],
+    'lib/core/spill.dart': [
+        (
+            'Map<String, Object?> _readSpilledResponse((String, CoreResultModel?) request) {',
+            'Future<Map<String, Object?>> _readSpilledResponse(\n'
+            '  (String, CoreResultModel?) request,\n'
+            ') async {',
+        ),
+        ('.convert(file.readAsBytesSync());', '.convert(await file.readAsBytes());'),
+        (
+            'String _readSpilledText(String path) {',
+            'Future<String> _readSpilledText(String path) async {',
+        ),
+        ('return file.readAsStringSync();', 'return await file.readAsString();'),
+        ('file.deleteSync();', 'await file.delete();'),
+    ],
+    'lib/views/profiles/profiles.dart': [
+        ('        mFile.readAsBytesSync(),', '        await mFile.readAsBytes(),'),
+    ],
+    'lib/views/dashboard/widgets/profile_detail.dart': [
+        (
+            'ConfigCounts? _countConfigFile(String path) {',
+            'Future<ConfigCounts?> _countConfigFile(String path) async {',
+        ),
+        ('file.lengthSync() > _maxCountedConfigBytes', 'await file.length() > _maxCountedConfigBytes'),
+        ('loadYaml(file.readAsStringSync())', 'loadYaml(await file.readAsString())'),
+        ('/// Parsed in an isolate: a large profile takes far longer than a frame.\n', ''),
+    ],
+    'lib/views/proxies/providers.dart': [
+        (
+            '  void initState() {\n'
+            '    super.initState();\n'
+            '    unawaited(_probeFile());\n'
+            '  }',
+            '  void initState() {\n'
+            '    super.initState();\n'
+            '    WidgetsBinding.instance.addPostFrameCallback((_) {\n'
+            '      if (mounted) {\n'
+            '        unawaited(_probeFile());\n'
+            '      }\n'
+            '    });\n'
+            '  }',
+        ),
+        (
+            '  Future<void> _probeFile() async {\n'
+            '    final clashProvidersAction',
+            '  Future<void> _probeFile() async {\n'
+            '    final probedProvider = provider;\n'
+            '    final clashProvidersAction',
+        ),
+        ('_probeProviderFile(provider.path)', '_probeProviderFile(probedProvider.path)'),
+        ('clashProvidersAction.remoteProviderOf(provider)', 'clashProvidersAction.remoteProviderOf(probedProvider)'),
+        (
+            'if (!mounted || (file == _file && isAppRuleSet == _isAppRuleSet)) {',
+            'if (!mounted ||\n'
+            '        provider.path != probedProvider.path ||\n'
+            '        provider.updateAt != probedProvider.updateAt ||\n'
+            '        (file == _file && isAppRuleSet == _isAppRuleSet)) {',
+        ),
+    ],
+}
+
+
+def patch_async_file_consumers(backups):
+    for relative, replacements in ASYNC_FILE_PATCHES.items():
+        path = FLCLASH_DIR / relative
+        content = path.read_text(encoding='utf-8')
+        modified = content
+        for old, new in replacements:
+            if old in modified:
+                modified = modified.replace(old, new)
+            elif new not in modified:
+                raise RuntimeError(f'Async file patch no longer matches upstream: {relative}')
+        if modified != content:
+            save_original(backups, path)
+            path.write_text(modified, encoding='utf-8')
+
+
 def apply_patches():
     if BACKUP_MANIFEST.exists():
         print("[prepare_web] Existing backup manifest found; reverting first to ensure clean state...")
@@ -838,6 +937,8 @@ def _apply_patches(backups, created_files):
         if modified != content:
             save_original(backups, conn_log_path)
             conn_log_path.write_text(modified, encoding="utf-8")
+
+    patch_async_file_consumers(backups)
 
     # 5. Rewrite imports in FlClash/lib/**/*.dart (excluding lib/web_shim/**)
     patched_count = 0

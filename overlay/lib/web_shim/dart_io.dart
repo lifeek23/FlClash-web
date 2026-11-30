@@ -69,8 +69,9 @@ class HttpException implements IOException {
   const HttpException(this.message, {this.uri});
 
   @override
-  String toString() =>
-      uri != null ? 'HttpException: $message, uri = $uri' : 'HttpException: $message';
+  String toString() => uri != null
+      ? 'HttpException: $message, uri = $uri'
+      : 'HttpException: $message';
 }
 
 class FileSystemException implements IOException {
@@ -136,10 +137,14 @@ class FileStat {
     required this.size,
   });
 
-  static Future<FileStat> stat(String path) async => statSync(path);
+  static Future<FileStat> stat(String path) async =>
+      _fromNode(await WebFileSystem.instance.statAsync(path));
 
   static FileStat statSync(String path) {
-    final node = WebFileSystem.instance.stat(path);
+    return _fromNode(WebFileSystem.instance.stat(path));
+  }
+
+  static FileStat _fromNode(VfsNode? node) {
     if (node == null) {
       final epoch = DateTime.fromMillisecondsSinceEpoch(0);
       return FileStat._(
@@ -212,7 +217,7 @@ abstract class FileSystemEntity {
   Future<String> resolveSymbolicLinks() async => resolveSymbolicLinksSync();
   String resolveSymbolicLinksSync() => WebFileSystem.instance.normalize(path);
 
-  Future<FileStat> stat() async => statSync();
+  Future<FileStat> stat() => FileStat.stat(path);
   FileStat statSync() => FileStat.statSync(path);
 
   Future<FileSystemEntity> delete({bool recursive = false}) async =>
@@ -223,11 +228,16 @@ abstract class FileSystemEntity {
     return this;
   }
 
-  static Future<bool> isDirectory(String path) async => isDirectorySync(path);
+  static Future<bool> isDirectory(String path) async =>
+      (await WebFileSystem.instance.statAsync(path))?.isDir == true;
   static bool isDirectorySync(String path) =>
       WebFileSystem.instance.isDirectory(path);
 
-  static Future<bool> isFile(String path) async => isFileSync(path);
+  static Future<bool> isFile(String path) async {
+    final node = await WebFileSystem.instance.statAsync(path);
+    return node != null && !node.isDir;
+  }
+
   static bool isFileSync(String path) => WebFileSystem.instance.isFile(path);
 
   static Future<bool> isLink(String path) async => false;
@@ -236,7 +246,7 @@ abstract class FileSystemEntity {
   static Future<FileSystemEntityType> type(
     String path, {
     bool followLinks = true,
-  }) async => typeSync(path, followLinks: followLinks);
+  }) async => (await FileStat.stat(path)).type;
 
   static FileSystemEntityType typeSync(
     String path, {
@@ -256,7 +266,7 @@ class File extends FileSystemEntity {
   File get absolute => File(WebFileSystem.instance.normalize(path));
 
   @override
-  Future<bool> exists() async => existsSync();
+  Future<bool> exists() => FileSystemEntity.isFile(path);
 
   @override
   bool existsSync() => WebFileSystem.instance.isFile(path);
@@ -287,7 +297,17 @@ class File extends FileSystemEntity {
     return File(newPath);
   }
 
-  Future<int> length() async => lengthSync();
+  Future<int> length() async {
+    final node = await WebFileSystem.instance.statAsync(path);
+    if (node == null || node.isDir) {
+      throw PathNotFoundException(
+        path,
+        const OSError('No such file', 2),
+        'Cannot get length',
+      );
+    }
+    return node.size;
+  }
 
   int lengthSync() {
     final node = WebFileSystem.instance.stat(path);
@@ -301,7 +321,12 @@ class File extends FileSystemEntity {
     return node.size;
   }
 
-  Future<DateTime> lastModified() async => lastModifiedSync();
+  Future<DateTime> lastModified() async {
+    final node = await WebFileSystem.instance.statAsync(path);
+    return node == null
+        ? DateTime.now()
+        : DateTime.fromMillisecondsSinceEpoch(node.mtimeMs);
+  }
 
   DateTime lastModifiedSync() {
     final node = WebFileSystem.instance.stat(path);
@@ -321,7 +346,17 @@ class File extends FileSystemEntity {
     }
   }
 
-  Future<Uint8List> readAsBytes() async => readAsBytesSync();
+  Future<Uint8List> readAsBytes() async {
+    try {
+      return await WebFileSystem.instance.readBytesAsync(path);
+    } catch (e) {
+      throw FileSystemException(
+        'Cannot read file',
+        path,
+        OSError(e.toString()),
+      );
+    }
+  }
 
   Uint8List readAsBytesSync() {
     try {
@@ -332,7 +367,7 @@ class File extends FileSystemEntity {
   }
 
   Future<String> readAsString({Encoding encoding = utf8}) async =>
-      readAsStringSync(encoding: encoding);
+      encoding.decode(await readAsBytes());
 
   String readAsStringSync({Encoding encoding = utf8}) {
     final bytes = readAsBytesSync();
@@ -340,7 +375,7 @@ class File extends FileSystemEntity {
   }
 
   Future<List<String>> readAsLines({Encoding encoding = utf8}) async =>
-      readAsLinesSync(encoding: encoding);
+      const LineSplitter().convert(await readAsString(encoding: encoding));
 
   List<String> readAsLinesSync({Encoding encoding = utf8}) {
     final content = readAsStringSync(encoding: encoding);
@@ -385,22 +420,27 @@ class File extends FileSystemEntity {
   }
 
   Stream<List<int>> openRead([int? start, int? end]) async* {
-    final bytes = readAsBytesSync();
-    final s = start ?? 0;
-    final e = (end != null && end < bytes.length) ? end : bytes.length;
-    if (s < e && s < bytes.length) {
-      yield bytes.sublist(s, e);
-    } else {
-      yield Uint8List(0);
-    }
+    yield await WebFileSystem.instance.readBytesAsync(
+      path,
+      start: start ?? 0,
+      end: end,
+    );
   }
 
   IOSink openWrite({FileMode mode = FileMode.write, Encoding encoding = utf8}) {
     return _WebFileIOSink(this, mode: mode, encoding: encoding);
   }
 
-  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async =>
-      openSync(mode: mode);
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async {
+    if (mode == FileMode.read) {
+      final node = await WebFileSystem.instance.statAsync(path);
+      if (node == null || node.isDir) {
+        throw PathNotFoundException(path, const OSError('No such file', 2));
+      }
+      return _WebRandomAccessFile._lazyRead(this);
+    }
+    return openSync(mode: mode);
+  }
 
   RandomAccessFile openSync({FileMode mode = FileMode.read}) {
     return _WebRandomAccessFile(this, mode);
@@ -431,7 +471,7 @@ class Directory extends FileSystemEntity {
   Directory get absolute => Directory(WebFileSystem.instance.normalize(path));
 
   @override
-  Future<bool> exists() async => existsSync();
+  Future<bool> exists() => FileSystemEntity.isDirectory(path);
 
   @override
   bool existsSync() => WebFileSystem.instance.isDirectory(path);
@@ -448,8 +488,7 @@ class Directory extends FileSystemEntity {
       createTempSync(prefix);
 
   Directory createTempSync([String? prefix]) {
-    final name =
-        '${prefix ?? 'tmp_'}${DateTime.now().microsecondsSinceEpoch}';
+    final name = '${prefix ?? 'tmp_'}${DateTime.now().microsecondsSinceEpoch}';
     final dir = Directory(p.posix.join(path, name));
     dir.createSync(recursive: true);
     return dir;
@@ -573,6 +612,22 @@ class _WebRandomAccessFile implements RandomAccessFile {
   late List<int> _buffer;
   int _pos = 0;
   bool _dirty = false;
+  bool _lazy = false;
+  bool _asyncReadPending = false;
+
+  _WebRandomAccessFile._lazyRead(this._file) : _mode = FileMode.read {
+    _buffer = <int>[];
+    _lazy = true;
+  }
+
+  void _ensureBufferSync() {
+    if (_asyncReadPending) {
+      throw FileSystemException('An asynchronous read is pending', path);
+    }
+    if (!_lazy) return;
+    _buffer = _file.readAsBytesSync().toList();
+    _lazy = false;
+  }
 
   _WebRandomAccessFile(this._file, this._mode) {
     if (_file.existsSync() &&
@@ -618,10 +673,10 @@ class _WebRandomAccessFile implements RandomAccessFile {
   }
 
   @override
-  Future<int> length() async => lengthSync();
+  Future<int> length() async => _lazy ? await _file.length() : _buffer.length;
 
   @override
-  int lengthSync() => _buffer.length;
+  int lengthSync() => _lazy ? _file.lengthSync() : _buffer.length;
 
   @override
   Future<int> position() async => _pos;
@@ -637,23 +692,51 @@ class _WebRandomAccessFile implements RandomAccessFile {
 
   @override
   void setPositionSync(int position) {
+    if (_asyncReadPending) {
+      throw FileSystemException('An asynchronous read is pending', path);
+    }
+    if (position < 0) throw RangeError.range(position, 0, null, 'position');
     _pos = position;
   }
 
   @override
-  Future<int> readByte() async => readByteSync();
+  Future<int> readByte() async {
+    final bytes = await read(1);
+    return bytes.isEmpty ? -1 : bytes.first;
+  }
 
   @override
   int readByteSync() {
+    _ensureBufferSync();
     if (_pos >= _buffer.length) return -1;
     return _buffer[_pos++];
   }
 
   @override
-  Future<Uint8List> read(int count) async => readSync(count);
+  Future<Uint8List> read(int count) async {
+    if (!_lazy) return readSync(count);
+    if (count < 0) throw RangeError.range(count, 0, null, 'count');
+    if (_asyncReadPending) {
+      throw FileSystemException('An asynchronous read is pending', path);
+    }
+    if (count == 0) return Uint8List(0);
+    _asyncReadPending = true;
+    try {
+      final bytes = await WebFileSystem.instance.readBytesAsync(
+        path,
+        start: _pos,
+        end: _pos + count,
+      );
+      _pos += bytes.length;
+      return bytes;
+    } finally {
+      _asyncReadPending = false;
+    }
+  }
 
   @override
   Uint8List readSync(int count) {
+    _ensureBufferSync();
     if (_pos >= _buffer.length || count <= 0) return Uint8List(0);
     final end = (_pos + count < _buffer.length) ? _pos + count : _buffer.length;
     final slice = Uint8List.fromList(_buffer.sublist(_pos, end));
@@ -662,8 +745,13 @@ class _WebRandomAccessFile implements RandomAccessFile {
   }
 
   @override
-  Future<int> readInto(List<int> buffer, [int start = 0, int? end]) async =>
-      readIntoSync(buffer, start, end);
+  Future<int> readInto(List<int> buffer, [int start = 0, int? end]) async {
+    final targetEnd = end ?? buffer.length;
+    RangeError.checkValidRange(start, targetEnd, buffer.length);
+    final bytes = await read(targetEnd - start);
+    buffer.setRange(start, start + bytes.length, bytes);
+    return bytes.length;
+  }
 
   @override
   int readIntoSync(List<int> buffer, [int start = 0, int? end]) {
@@ -700,6 +788,7 @@ class _WebRandomAccessFile implements RandomAccessFile {
 
   @override
   void writeFromSync(List<int> buffer, [int start = 0, int? end]) {
+    _ensureBufferSync();
     final targetEnd = end ?? buffer.length;
     final slice = buffer.sublist(start, targetEnd);
     while (_buffer.length < _pos) {
@@ -738,6 +827,7 @@ class _WebRandomAccessFile implements RandomAccessFile {
 
   @override
   void truncateSync(int length) {
+    _ensureBufferSync();
     if (length < _buffer.length) {
       _buffer.removeRange(length, _buffer.length);
     } else {
@@ -1114,10 +1204,7 @@ class InternetAddress {
         final v = (rawAddress[i] << 8) | rawAddress[i + 1];
         groups.add(v.toRadixString(16));
       }
-      return InternetAddress(
-        groups.join(':'),
-        type: InternetAddressType.IPv6,
-      );
+      return InternetAddress(groups.join(':'), type: InternetAddressType.IPv6);
     }
     return InternetAddress('127.0.0.1');
   }
@@ -1216,12 +1303,7 @@ class SocketException implements IOException {
   final InternetAddress? address;
   final int? port;
 
-  const SocketException(
-    this.message, {
-    this.osError,
-    this.address,
-    this.port,
-  });
+  const SocketException(this.message, {this.osError, this.address, this.port});
 
   const SocketException.closed()
     : message = 'Socket has been closed',
@@ -1894,9 +1976,13 @@ class RawZLibFilter {
     _processed = true;
     try {
       if (_inflate) {
-        return Uint8List.fromList(const pkg_archive.GZipDecoder().decodeBytes(_buffer));
+        return Uint8List.fromList(
+          const pkg_archive.GZipDecoder().decodeBytes(_buffer),
+        );
       } else {
-        return Uint8List.fromList(const pkg_archive.GZipEncoder().encode(_buffer) ?? <int>[]);
+        return Uint8List.fromList(
+          const pkg_archive.GZipEncoder().encode(_buffer) ?? <int>[],
+        );
       }
     } catch (_) {
       throw const FormatException('Failed to process zlib stream');
@@ -1912,4 +1998,3 @@ class Isolate {
     return await computation();
   }
 }
-

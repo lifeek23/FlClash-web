@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart' show Alignment, Brightness, Color, Offset, Rect, Size;
+import 'package:flutter/widgets.dart'
+    show Alignment, Brightness, Color, Offset, Rect, Size;
 
 import 'dart_io.dart';
 import 'js_bridge.dart';
@@ -48,13 +49,16 @@ class PlatformFile {
     this.identifier,
   });
 
-  String? get extension =>
-      name.contains('.') ? name.split('.').last : null;
+  String? get extension => name.contains('.') ? name.split('.').last : null;
 
   Future<Uint8List> readAsBytes() async {
     if (bytes != null) return bytes!;
-    if (path != null && WebFileSystem.instance.isFile(path!)) {
-      return WebFileSystem.instance.readBytes(path!);
+    final filePath = path;
+    if (filePath != null) {
+      final file = await WebFileSystem.instance.statAsync(filePath);
+      if (file != null && !file.isDir) {
+        return WebFileSystem.instance.readBytesAsync(filePath);
+      }
     }
     return Uint8List(0);
   }
@@ -126,12 +130,7 @@ class FilePicker {
     WebFileSystem.instance.writeBytes(vpath, bytes);
 
     return FilePickerResult([
-      PlatformFile(
-        name: name,
-        path: vpath,
-        size: bytes.length,
-        bytes: bytes,
-      ),
+      PlatformFile(name: name, path: vpath, size: bytes.length, bytes: bytes),
     ]);
   }
 
@@ -485,15 +484,7 @@ class Proxy {
 // connectivity_plus shim
 // ---------------------------------------------------------------------------
 
-enum ConnectivityResult {
-  bluetooth,
-  wifi,
-  ethernet,
-  mobile,
-  none,
-  vpn,
-  other,
-}
+enum ConnectivityResult { bluetooth, wifi, ethernet, mobile, none, vpn, other }
 
 class Connectivity {
   static final StreamController<List<ConnectivityResult>> _sharedController =
@@ -538,4 +529,3 @@ class Connectivity {
     return controller.stream;
   }
 }
-

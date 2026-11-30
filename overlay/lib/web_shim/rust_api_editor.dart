@@ -126,14 +126,15 @@ class RopeBridge {
   }
 
   static Future<RopeBridge> openFile({required String path}) async {
-    if (!WebFileSystem.instance.isFile(path)) {
+    final file = await WebFileSystem.instance.statAsync(path);
+    if (file == null || file.isDir) {
       throw EditorOpenError(
         kind: EditorOpenErrorKind.notFound,
         message: 'File not found: $path',
       );
     }
     try {
-      final bytes = WebFileSystem.instance.readBytes(path);
+      final bytes = await WebFileSystem.instance.readBytesAsync(path);
       return await fromUtf8(bytes: bytes);
     } on EditorOpenError {
       rethrow;
@@ -230,7 +231,8 @@ class RopeBridge {
     final orig = original._text;
     final s = spliceStart.toInt().clamp(0, orig.length);
     final len = spliceLen.toInt().clamp(0, orig.length - s);
-    final expected = orig.substring(0, s) + spliceText + orig.substring(s + len);
+    final expected =
+        orig.substring(0, s) + spliceText + orig.substring(s + len);
     return _text == expected;
   }
 }
@@ -387,4 +389,3 @@ Future<List<String>> wordsExtract({required RopeBridge rope}) async {
   }
   return unique.toList();
 }
-

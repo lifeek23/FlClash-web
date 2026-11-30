@@ -156,6 +156,66 @@
           });
         }
       },
+      // File reads must yield to the browser and honor the requested byte range.
+      // Keep binary data binary across JS interop; base64 creates several full
+      // copies and is reserved for the explicitly synchronous compatibility API.
+      asyncReadFile: async function(vpath, start, end) {
+        if (!Number.isSafeInteger(start) || start < 0 ||
+            (end !== null && (!Number.isSafeInteger(end) || end < start))) {
+          throw new RangeError('Invalid file byte range');
+        }
+        const path = encodeURIComponent(vpath);
+        if (end === start) {
+          const response = await fetch('/api/fs/stat?path=' + path, {cache: 'no-store'});
+          if (!response.ok) throw new Error('File stat failed: ' + response.status);
+          const stat = await response.json();
+          if (!stat.exists || stat.isDir) throw new Error('File not found');
+          return {bytes: new Uint8Array(0), size: stat.size,
+            mtimeMs: stat.mtimeMs, complete: stat.size === 0 && start === 0};
+        }
+        const ranged = start !== 0 || end !== null;
+        const headers = ranged ? {Range: 'bytes=' + start + '-' +
+          (end === null ? '' : end - 1)} : {};
+        const response = await fetch('/api/fs/read?path=' + path,
+          {cache: 'no-store', headers});
+        const modifiedHeader = response.headers.get('X-File-Mtime');
+        const modified = Number(modifiedHeader);
+        const mtimeMs = modifiedHeader !== null && Number.isFinite(modified) && modified >= 0
+          ? modified : null;
+        const contentRange = response.headers.get('Content-Range') || '';
+        if (response.status === 416 && ranged) {
+          const match = /^bytes \*\/(\d+)$/.exec(contentRange);
+          if (match && start >= Number(match[1])) {
+            await response.body?.cancel();
+            return {bytes: new Uint8Array(0), size: Number(match[1]),
+              mtimeMs, complete: Number(match[1]) === 0 && start === 0};
+          }
+        }
+        if (response.status !== 200 && response.status !== 206) {
+          await response.body?.cancel();
+          throw new Error('File read failed: ' + response.status);
+        }
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (response.status === 206) {
+          const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(contentRange);
+          if (!ranged || !match || Number(match[1]) !== start ||
+              Number(match[2]) < start || Number(match[2]) >= Number(match[3]) ||
+              Number(match[2]) - start + 1 !== bytes.length ||
+              ![match[1], match[2], match[3]].every(value => Number.isSafeInteger(Number(value))) ||
+              Number(match[2]) !== (end === null
+                ? Number(match[3]) - 1 : Math.min(end, Number(match[3])) - 1)) {
+            throw new Error('Invalid partial file response');
+          }
+          const size = Number(match[3]);
+          return {bytes, size, mtimeMs, complete: start === 0 && bytes.length === size};
+        }
+        // Older servers may ignore Range. Slice their complete response, but
+        // never mark that slice as a complete file in the VFS cache.
+        const size = bytes.length;
+        const slice = ranged ? bytes.slice(start, end === null ? size : end) : bytes;
+        return {bytes: slice, size, mtimeMs,
+          complete: start === 0 && slice.length === size};
+      },
       syncReadBase64: function(vpath) {
         try {
           const statXhr = new XMLHttpRequest();

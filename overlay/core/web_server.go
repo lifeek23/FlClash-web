@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -458,20 +459,56 @@ func handleFsRead(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	info, err := os.Stat(realPath)
-	if err != nil || info.IsDir() {
+	file, err := os.Open(realPath)
+	if err != nil {
 		http.Error(w, "file not found", http.StatusNotFound)
 		return
 	}
-	data, err := os.ReadFile(realPath)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		http.Error(w, "file not found", http.StatusNotFound)
 		return
 	}
+	// A zero-length suffix is not a satisfiable byte range. Go's ServeContent
+	// otherwise emits an empty 206 with an inverted Content-Range for "-0".
+	if suffix, ok := strings.CutPrefix(r.Header.Get("Range"), "bytes=-"); ok && !strings.Contains(suffix, ",") {
+		if length, err := strconv.ParseUint(strings.TrimSpace(suffix), 10, 64); err == nil && length == 0 {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", info.Size()))
+			http.Error(w, "invalid range: zero-length suffix", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+	}
+	serveFsReadContent(w, r, info.Name(), info.ModTime(), file)
+}
+
+type fsReadResponseWriter struct {
+	http.ResponseWriter
+}
+
+func (w fsReadResponseWriter) WriteHeader(status int) {
+	// ServeContent clears cache headers before writing errors such as 416.
+	// VFS error responses must remain private and uncacheable too.
+	w.Header().Set("Cache-Control", "no-store")
+	w.ResponseWriter.WriteHeader(status)
+}
+
+// A provider's 512-byte type probe must not materialize the whole rule set.
+// ServeContent seeks directly to the requested range and bounds its reads.
+func serveFsReadContent(w http.ResponseWriter, r *http.Request, name string, mtime time.Time, content io.ReadSeeker) {
+	request := r.Clone(r.Context())
+	// Files are private, mutable VFS data, not static cacheable assets. The old
+	// read API always returned current content; stale HTTP validators must not
+	// turn a range into a full response or produce a body-less 304/412.
+	for _, header := range []string{"If-Match", "If-Unmodified-Since", "If-None-Match", "If-Modified-Since", "If-Range"} {
+		request.Header.Del(header)
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("X-File-Mtime", fmt.Sprintf("%d", info.ModTime().UnixMilli()))
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	w.Header().Set("X-File-Mtime", fmt.Sprintf("%d", mtime.UnixMilli()))
+	// Keep the mtime in X-File-Mtime for VFS bookkeeping, without introducing
+	// Last-Modified revalidation to this no-store endpoint.
+	http.ServeContent(fsReadResponseWriter{w}, request, name, time.Time{}, content)
 }
 
 func handleFsWrite(w http.ResponseWriter, r *http.Request) {

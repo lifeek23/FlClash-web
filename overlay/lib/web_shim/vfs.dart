@@ -41,6 +41,7 @@ class WebFileSystem {
   final Map<String, VfsNode> _nodes = {};
   final List<WebNetInterface> _networkInterfaces = [];
   bool _initialized = false;
+  int _mutationGeneration = 0;
   bool isCoreListening = false;
   int coreStartTimeMs = 0;
 
@@ -268,6 +269,99 @@ class WebFileSystem {
     return null;
   }
 
+  Future<VfsNode?> statAsync(String rawPath, {bool refresh = false}) async {
+    await initialize();
+    final norm = normalize(rawPath);
+    final cached = _nodes[norm];
+    if (!refresh && cached != null) return cached;
+    if (_isLocalOnlyPath(norm)) return cached;
+    final generation = _mutationGeneration;
+    final remote = await JsBridge.asyncJsonRequest(
+      'GET',
+      '/api/fs/stat?path=${Uri.encodeQueryComponent(norm)}',
+    );
+    final unchanged =
+        _mutationGeneration == generation && identical(_nodes[norm], cached);
+    // A local mutation wins over a remote stat that started earlier.
+    if (!unchanged && _nodes[norm] != null) return _nodes[norm];
+    if (remote['exists'] != true) {
+      if (unchanged && remote['ok'] != false) _nodes.remove(norm);
+      if (remote['ok'] == false) {
+        throw Exception('File stat failed: $norm');
+      }
+      return null;
+    }
+    final size = (remote['size'] as num?)?.toInt() ?? 0;
+    final modified = (remote['mtimeMs'] as num?)?.toInt();
+    final sameVersion =
+        cached != null &&
+        cached.size == size &&
+        modified != null &&
+        cached.mtimeMs == modified;
+    final node = VfsNode(
+      path: norm,
+      isDir: remote['isDir'] == true,
+      size: size,
+      mtimeMs: modified ?? DateTime.now().millisecondsSinceEpoch,
+      bytes: sameVersion ? cached.bytes : null,
+    );
+    if (unchanged) {
+      _nodes[norm] = node;
+      _ensureParentDirsInMemory(norm);
+    }
+    return node;
+  }
+
+  Future<Uint8List> readBytesAsync(
+    String rawPath, {
+    int start = 0,
+    int? end,
+  }) async {
+    if (start < 0) throw RangeError.range(start, 0, null, 'start');
+    if (end != null && end < start) {
+      throw RangeError.range(end, start, null, 'end');
+    }
+    await initialize();
+    final norm = normalize(rawPath);
+    var previous = _nodes[norm];
+    // The core may update a rule provider without going through this browser.
+    // Validate complete cached files by metadata before reusing their bytes.
+    if (previous?.bytes != null && !_isLocalOnlyPath(norm)) {
+      previous = await statAsync(norm, refresh: true);
+      if (previous == null) throw Exception('File not found: $norm');
+    }
+    final cached = previous?.bytes;
+    if (previous != null && !previous.isDir && cached != null) {
+      final from = start < cached.length ? start : cached.length;
+      final to = end == null || end > cached.length ? cached.length : end;
+      return Uint8List.fromList(cached.sublist(from, to));
+    }
+    if (_isLocalOnlyPath(norm) || previous?.isDir == true) {
+      throw Exception('File not found: $norm');
+    }
+    final generation = _mutationGeneration;
+    final previousMtime = previous?.mtimeMs;
+    final previousSize = previous?.size;
+    final result = await JsBridge.readFile(norm, start: start, end: end);
+    // Partial reads must not become full file cache entries. In particular a
+    // 512-byte format probe must never truncate a later editor or preview read.
+    // Likewise, an in-flight read must not overwrite a newer local write.
+    if (_mutationGeneration == generation &&
+        identical(_nodes[norm], previous) &&
+        previous?.mtimeMs == previousMtime &&
+        previous?.size == previousSize) {
+      _nodes[norm] = VfsNode(
+        path: norm,
+        isDir: false,
+        size: result.size,
+        mtimeMs: result.mtimeMs ?? previous?.mtimeMs,
+        bytes: result.complete ? Uint8List.fromList(result.bytes) : null,
+      );
+      _ensureParentDirsInMemory(norm);
+    }
+    return Uint8List.fromList(result.bytes);
+  }
+
   bool exists(String rawPath) => stat(rawPath) != null;
 
   bool isDirectory(String rawPath) => stat(rawPath)?.isDir == true;
@@ -315,6 +409,7 @@ class WebFileSystem {
   }) {
     ensureInitialized();
     final norm = normalize(rawPath);
+    _mutationGeneration++;
     _ensureParentDirsInMemory(norm);
     _nodes[norm] = VfsNode(
       path: norm,
@@ -328,6 +423,7 @@ class WebFileSystem {
   void writeBytes(String rawPath, List<int> data, {bool append = false}) {
     ensureInitialized();
     final norm = normalize(rawPath);
+    _mutationGeneration++;
     _ensureParentDirsInMemory(norm);
     final incoming = data is Uint8List ? data : Uint8List.fromList(data);
     Uint8List finalBytes;
@@ -366,6 +462,7 @@ class WebFileSystem {
   void mkdir(String rawPath, {bool recursive = false}) {
     ensureInitialized();
     final norm = normalize(rawPath);
+    _mutationGeneration++;
     if (recursive) {
       _ensureParentDirsInMemory('$norm/child');
     } else {
@@ -382,6 +479,7 @@ class WebFileSystem {
   void delete(String rawPath, {bool recursive = false}) {
     ensureInitialized();
     final norm = normalize(rawPath);
+    _mutationGeneration++;
     _nodes.remove(norm);
     if (recursive) {
       final prefix = '$norm/';
@@ -400,6 +498,7 @@ class WebFileSystem {
     final from = normalize(fromRaw);
     final to = normalize(toRaw);
     if (from == to) return;
+    _mutationGeneration++;
 
     final existing = stat(from);
     if (existing != null) {
@@ -457,6 +556,7 @@ class WebFileSystem {
     final from = normalize(fromRaw);
     final to = normalize(toRaw);
     if (from == to) return;
+    _mutationGeneration++;
 
     if (to.startsWith('/downloads/')) {
       final bytes = readBytes(from);
@@ -506,4 +606,3 @@ class WebFileSystem {
     return results;
   }
 }
-

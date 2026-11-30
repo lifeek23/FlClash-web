@@ -7,6 +7,10 @@ The source build and prebuilt-image workflow include the same Web optimizations:
 - The initial filesystem snapshot is fetched asynchronously while Flutter loads. Rule-provider cache files retain their metadata and are fetched on demand instead of being copied into the initial snapshot.
 - SQLite initialization is shared by the startup prewarm and database opening, avoiding duplicate WebAssembly initialization.
 
+## Detail panels and file reads
+
+Web file reads use asynchronous binary requests. Byte-range reads, including provider format probes, transfer only the requested bytes instead of downloading an entire rule file. Partial data is kept separate from the complete-file cache. Editor, export and runtime-preview reads also yield while waiting for the network; large text parsing or archive compression can still take CPU time in the browser.
+
 ## Resource routing
 
 `FLCLASH_RESOURCE_MODE=local` is the default. Public assets are served by the container.

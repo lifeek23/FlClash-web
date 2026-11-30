@@ -24,19 +24,41 @@ external JSString _jsSyncJsonRequest(
 );
 
 @JS('window.__flclashWeb.syncBinaryWrite')
-external JSString _jsSyncBinaryWrite(
-  JSString url,
-  JSString base64Body,
+external JSString _jsSyncBinaryWrite(JSString url, JSString base64Body);
+
+@JS('window.__flclashWeb.asyncReadFile')
+external JSPromise<_JsFileReadResult> _jsAsyncReadFile(
+  JSString vpath,
+  JSNumber start,
+  JSNumber? end,
 );
+
+extension type _JsFileReadResult._(JSObject _) implements JSObject {
+  external JSUint8Array get bytes;
+  external JSNumber get size;
+  external JSNumber? get mtimeMs;
+  external JSBoolean get complete;
+}
+
+class WebFileReadResult {
+  final Uint8List bytes;
+  final int size;
+  final int? mtimeMs;
+  final bool complete;
+
+  const WebFileReadResult({
+    required this.bytes,
+    required this.size,
+    required this.mtimeMs,
+    required this.complete,
+  });
+}
 
 @JS('window.__flclashWeb.syncReadBase64')
 external JSString _jsSyncReadBase64(JSString vpath);
 
 @JS('window.__flclashWeb.triggerDownload')
-external JSBoolean _jsTriggerDownload(
-  JSString filename,
-  JSString base64Data,
-);
+external JSBoolean _jsTriggerDownload(JSString filename, JSString base64Data);
 
 @JS('window.__flclashWeb.pickFile')
 external JSPromise<JSString> _jsPickFile();
@@ -114,17 +136,9 @@ class JsBridge {
           return {'ok': true, 'text': text};
         }
       }
-      return {
-        'ok': false,
-        'status': status,
-        'error': outer['error'] ?? text,
-      };
+      return {'ok': false, 'status': status, 'error': outer['error'] ?? text};
     } catch (e) {
-      return {
-        'ok': false,
-        'status': 500,
-        'error': e.toString(),
-      };
+      return {'ok': false, 'status': 500, 'error': e.toString()};
     }
   }
 
@@ -148,11 +162,7 @@ class JsBridge {
         return {'ok': true, 'text': text};
       }
     }
-    return {
-      'ok': false,
-      'status': status,
-      'error': outer['error'] ?? text,
-    };
+    return {'ok': false, 'status': status, 'error': outer['error'] ?? text};
   }
 
   static Map<String, dynamic> syncBinaryWrite(String url, Uint8List bytes) {
@@ -169,6 +179,24 @@ class JsBridge {
       }
     }
     return {'ok': false, 'status': status};
+  }
+
+  static Future<WebFileReadResult> readFile(
+    String vpath, {
+    int start = 0,
+    int? end,
+  }) async {
+    final result = await _jsAsyncReadFile(
+      vpath.toJS,
+      start.toJS,
+      end?.toJS,
+    ).toDart;
+    return WebFileReadResult(
+      bytes: result.bytes.toDart,
+      size: result.size.toDartInt,
+      mtimeMs: result.mtimeMs?.toDartInt,
+      complete: result.complete.toDart,
+    );
   }
 
   static Map<String, dynamic> syncReadBase64(String vpath) {
@@ -206,4 +234,3 @@ class JsBridge {
     throw Exception(res['error'] ?? 'Script evaluation failed');
   }
 }
-

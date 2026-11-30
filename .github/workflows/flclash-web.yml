@@ -110,8 +110,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Test public resource routing and fallback
-        run: node --test scripts/test_public_assets.mjs
+      - name: Test resource routing and asynchronous file reads
+        run: node --test scripts/test_public_assets.mjs scripts/test_async_file_reads.mjs scripts/test_web_file_reads.mjs
       - name: Build Web and standalone binaries
         id: build
         env:
