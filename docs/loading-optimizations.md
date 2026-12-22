@@ -21,7 +21,7 @@ Mirror performance varies by network. Cached resources still require Flutter and
 
 ## Core startup
 
-`FLCLASH_AUTO_START=true` starts the core from the saved runtime `config.yaml` when the process starts. It does not require opening the dashboard first. A missing or invalid saved configuration leaves the dashboard available for setup. Stopping the core in the dashboard keeps it stopped until it is started manually or the container restarts.
+By default the server follows the saved Auto Run setting. Set `FLCLASH_AUTO_START=true` or `false` to override it. Startup requires valid saved preferences and disclaimer acceptance. Concord restores `accepted.json` first and falls back to the legacy `config.yaml` when needed. It does not require opening the dashboard first. A missing or invalid saved configuration leaves the dashboard available for setup. Stopping the core in the dashboard keeps it stopped until it is started manually or the container restarts.
 
 Keep the data volume mounted at the same path when upgrading and save a backup before switching images. Pin a version or image digest so a rollback can restore the matching executable as well as the data.
 

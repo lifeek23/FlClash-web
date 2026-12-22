@@ -144,7 +144,7 @@ const realFetch=window.fetch;window.fetch=async function(input,options={}){
 const overrides=`
 window.__flclashWeb.syncJsonRequest=()=>{window.syncReadCount++;throw Error('Unexpected sync read')};
 window.__flclashWeb.syncReadBase64=()=>{window.syncReadCount++;throw Error('Unexpected sync full read')};
-window.__flclashWeb.syncBinaryWrite=(url,b64)=>{const p=new URL(url,location.href).searchParams.get('path');const bytes=Uint8Array.from(atob(b64),c=>c.charCodeAt(0));files.set(p,{bytes,mtime:Date.now()});return JSON.stringify({status:200,text:JSON.stringify({ok:true})})};
+window.__flclashWeb.syncBinaryWrite=(url,body)=>{const p=new URL(url,location.href).searchParams.get('path');const bytes=Uint8Array.from(body);files.set(p,{bytes,mtime:Date.now()});return JSON.stringify({status:200,text:JSON.stringify({ok:true})})};
 `;
 
 test('actual Dart Web adapters read ranges asynchronously without corrupting file caches',

@@ -171,6 +171,7 @@ abstract class DesktopWindow {
   Future<bool> isAlwaysOnTop();
   Future<void> setAlwaysOnTop(bool value);
   Future<void> setTitleBarStyle(TitleBarStyle style);
+  Future<void> setCaptionButtonsWidth(double width);
   Future<void> setSkipTaskbar(bool value);
   Future<void> setRoundedCorners(bool value);
   Future<bool> isEffectSupported(WindowEffect effect);
@@ -253,6 +254,9 @@ class _WebDesktopWindow extends DesktopWindow {
 
   @override
   Future<void> setTitleBarStyle(TitleBarStyle style) async {}
+
+  @override
+  Future<void> setCaptionButtonsWidth(double width) async {}
 
   @override
   Future<void> setSkipTaskbar(bool value) async {}

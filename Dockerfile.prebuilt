@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
-# Fast single-container runtime Dockerfile using prebuilt binary from ./build.sh
-FROM alpine:3.20
+# Package the server and Concord binaries produced by build.sh.
+FROM ubuntu:24.04
 
 ARG TARGETARCH=amd64
 ARG VERSION=dev
@@ -8,24 +8,29 @@ ARG VCS_REF=unknown
 LABEL org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.source="https://github.com/lifeek23/FlClash-web"
-LABEL org.opencontainers.image.title="FlClash-web" \
-      org.opencontainers.image.description="FlClash compiled to native Flutter Web with embedded Clash.Meta (Mihomo) core in a single binary/container"
 
-RUN apk add --no-cache \
+LABEL org.opencontainers.image.title="FlClash-web" \
+      org.opencontainers.image.description="FlClash compiled to native Flutter Web with Concord core in a single container"
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     iproute2 \
     iptables \
     nftables \
     tzdata \
+    && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /data /usr/share/flclash
 
 COPY dist/FlClash-web-linux-${TARGETARCH} /usr/local/bin/FlClash-web
+COPY dist/concord-linux-${TARGETARCH} /usr/local/bin/concord
 
-RUN chmod +x /usr/local/bin/FlClash-web && \
+RUN chmod +x /usr/local/bin/FlClash-web /usr/local/bin/concord && \
     ln -sf /usr/local/bin/FlClash-web /usr/local/bin/FlClash
 
 ENV FLCLASH_WEB_LISTEN="0.0.0.0:80" \
-    FLCLASH_DATA_DIR="/data"
+    FLCLASH_DATA_DIR="/data" \
+    FLCLASH_CONCORD_BIN="/usr/local/bin/concord"
 
 VOLUME ["/data"]
 
@@ -35,5 +40,3 @@ VOLUME ["/data"]
 EXPOSE 80 9090 7890
 
 ENTRYPOINT ["/usr/local/bin/FlClash-web"]
-CMD ["--listen", "0.0.0.0:80", "--data-dir", "/data"]
-

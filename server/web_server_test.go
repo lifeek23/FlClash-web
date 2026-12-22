@@ -1,4 +1,4 @@
-package core
+package server
 
 import (
 	"compress/gzip"
@@ -12,10 +12,14 @@ import (
 	"testing"
 )
 
+func newTestWebHandler(dataDir, resourceMode string) http.Handler {
+	s := &WebServer{dataDir: dataDir, mux: http.NewServeMux()}
+	s.registerRoutes(resourceMode)
+	return s
+}
+
 func TestWebSnapshotDefersRuleProviderContent(t *testing.T) {
-	previousDataDir := webDataDir
-	webDataDir = t.TempDir()
-	t.Cleanup(func() { webDataDir = previousDataDir })
+	webDataDir := t.TempDir()
 	files := map[string]string{
 		"profiles/providers/123/rules/rule-cache": "serialized rules",
 		"profiles/providers/123/proxies/provider": "proxy nodes",
@@ -33,7 +37,7 @@ func TestWebSnapshotDefersRuleProviderContent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	handler := newWebServerHandler(nil, "local")
+	handler := newTestWebHandler(webDataDir, "local")
 	request := httptest.NewRequest(http.MethodGet, "/api/fs/snapshot", nil)
 	request.Header.Set("Accept-Encoding", "gzip")
 	response := httptest.NewRecorder()
@@ -80,7 +84,7 @@ func TestWebSnapshotDefersRuleProviderContent(t *testing.T) {
 func TestWebRuntimeConfig(t *testing.T) {
 	for _, mode := range []string{"", "local", "china", "invalid"} {
 		t.Run(mode, func(t *testing.T) {
-			handler := newWebServerHandler(nil, mode)
+			handler := newTestWebHandler(t.TempDir(), mode)
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/flclash-runtime.json", nil))
 			if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-cache" {
@@ -95,7 +99,7 @@ func TestWebRuntimeConfig(t *testing.T) {
 			}
 		})
 	}
-	handler := newWebServerHandler(nil, "china")
+	handler := newTestWebHandler(t.TempDir(), "china")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/nonexistent", nil))
 	if response.Code != http.StatusNotFound || response.Header().Get("Cache-Control") != "no-store" {

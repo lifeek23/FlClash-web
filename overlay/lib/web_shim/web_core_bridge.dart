@@ -3,7 +3,7 @@ class WebCoreBridge {
 
   static final WebCoreBridge instance = WebCoreBridge._();
 
-  final Map<String, void Function(int pid)> _connectHandlers = {};
+  final Map<String, void Function(int pid, String sessionId)> _connectHandlers = {};
   final Map<String, void Function()> _disconnectHandlers = {};
   final List<void Function()> _networkChangeListeners = [];
 
@@ -19,7 +19,7 @@ class WebCoreBridge {
 
   void registerServer(
     String address, {
-    required void Function(int pid) onConnect,
+    required void Function(int pid, String sessionId) onConnect,
     required void Function() onDisconnect,
   }) {
     _connectHandlers[address] = onConnect;
@@ -31,13 +31,13 @@ class WebCoreBridge {
     _disconnectHandlers.remove(address);
   }
 
-  void notifyProcessStarted(String address, int pid) {
+  void notifyProcessStarted(String address, int pid, [String sessionId = '']) {
     final handler = _connectHandlers[address];
     if (handler != null) {
-      handler(pid);
+      handler(pid, sessionId);
     } else {
       for (final h in _connectHandlers.values) {
-        h(pid);
+        h(pid, sessionId);
       }
     }
   }
@@ -49,4 +49,3 @@ class WebCoreBridge {
     }
   }
 }
-

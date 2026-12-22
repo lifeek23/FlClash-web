@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -39,6 +40,7 @@ class WebFileSystem {
   static final WebFileSystem instance = WebFileSystem._();
 
   final Map<String, VfsNode> _nodes = {};
+  final Map<String, Future<void>> _pathQueues = {};
   final List<WebNetInterface> _networkInterfaces = [];
   bool _initialized = false;
   int _mutationGeneration = 0;
@@ -48,6 +50,7 @@ class WebFileSystem {
   static bool isTunInterfaceName(String name) {
     final lower = name.toLowerCase();
     return lower.startsWith('flclash') ||
+        lower.startsWith('concord') ||
         lower.startsWith('meta') ||
         lower.startsWith('mihomo') ||
         lower.startsWith('utun');
@@ -80,8 +83,8 @@ class WebFileSystem {
     final parts = host.split('.');
     if (parts.length != 4) return false;
     final nums = <int>[];
-    for (final p in parts) {
-      final n = int.tryParse(p);
+    for (final part in parts) {
+      final n = int.tryParse(part);
       if (n == null || n < 0 || n > 255) return false;
       nums.add(n);
     }
@@ -89,28 +92,22 @@ class WebFileSystem {
     return true;
   }
 
-  void refreshNetworkInterfaces() {
-    ensureInitialized();
-    try {
-      final res = JsBridge.syncJsonRequest('GET', '/api/fs/interfaces');
-      if (res['networkInterfaces'] is List) {
-        _networkInterfaces.clear();
-        for (final item in (res['networkInterfaces'] as List)) {
-          if (item is Map) {
-            final name = item['name']?.toString() ?? 'eth0';
-            final addrs =
-                (item['addresses'] as List?)
-                    ?.map((e) => e.toString())
-                    .toList() ??
-                const [];
-            final isTun = item['isTun'] == true || isTunInterfaceName(name);
-            _networkInterfaces.add(
-              WebNetInterface(name: name, addresses: addrs, isTun: isTun),
-            );
-          }
+  void _applyNetworkInterfacesResponse(Map<String, dynamic> res) {
+    if (res['networkInterfaces'] is List) {
+      _networkInterfaces.clear();
+      for (final item in (res['networkInterfaces'] as List)) {
+        if (item is Map) {
+          final name = item['name']?.toString() ?? 'eth0';
+          final addrs =
+              (item['addresses'] as List?)?.map((e) => e.toString()).toList() ??
+              const [];
+          final isTun = item['isTun'] == true || isTunInterfaceName(name);
+          _networkInterfaces.add(
+            WebNetInterface(name: name, addresses: addrs, isTun: isTun),
+          );
         }
       }
-    } catch (_) {}
+    }
 
     try {
       final host = JsBridge.host.split(':').first.trim();
@@ -137,6 +134,22 @@ class WebFileSystem {
     } catch (_) {}
   }
 
+  Future<void> refreshNetworkInterfacesAsync() async {
+    await initialize();
+    try {
+      final res = await JsBridge.asyncJsonRequest('GET', '/api/fs/interfaces');
+      _applyNetworkInterfacesResponse(res);
+    } catch (_) {}
+  }
+
+  void refreshNetworkInterfaces() {
+    ensureInitialized();
+    try {
+      final res = JsBridge.syncJsonRequest('GET', '/api/fs/interfaces');
+      _applyNetworkInterfacesResponse(res);
+    } catch (_) {}
+  }
+
   String normalize(String rawPath) {
     final trimmed = rawPath.trim();
     if (trimmed.isEmpty) return '/data';
@@ -158,6 +171,43 @@ class WebFileSystem {
     final snapshot = await JsBridge.takeInitialSnapshot();
     if (_initialized) return;
     _initialize(snapshot);
+  }
+
+  Future<void> _waitPath(String normPath) {
+    return _pathQueues[normPath] ?? Future<void>.value();
+  }
+
+  Future<void> _enqueuePath(
+    String normPath,
+    Future<void> Function() action,
+  ) {
+    final prev = _pathQueues[normPath] ?? Future<void>.value();
+    final next = prev.then((_) => action(), onError: (_) => action());
+    _pathQueues[normPath] = next;
+    next.whenComplete(() {
+      if (identical(_pathQueues[normPath], next)) {
+        _pathQueues.remove(normPath);
+      }
+    });
+    return next;
+  }
+
+  Future<void> _enqueuePaths(
+    List<String> normPaths,
+    Future<void> Function() action,
+  ) {
+    final unique = normPaths.toSet().toList();
+    final prev = Future.wait([for (final path in unique) _waitPath(path)]);
+    final next = prev.then((_) => action(), onError: (_) => action());
+    for (final path in unique) {
+      _pathQueues[path] = next;
+      next.whenComplete(() {
+        if (identical(_pathQueues[path], next)) {
+          _pathQueues.remove(path);
+        }
+      });
+    }
+    return next;
   }
 
   void ensureInitialized() {
@@ -199,20 +249,7 @@ class WebFileSystem {
       isCoreListening = snap['isListening'] == true;
       coreStartTimeMs = (snap['startTimeMs'] as num?)?.toInt() ?? 0;
       if (snap['networkInterfaces'] is List) {
-        _networkInterfaces.clear();
-        for (final item in (snap['networkInterfaces'] as List)) {
-          if (item is Map) {
-            final name = item['name']?.toString() ?? 'eth0';
-            final addrs =
-                (item['addresses'] as List?)
-                    ?.map((e) => e.toString())
-                    .toList() ??
-                const [];
-            _networkInterfaces.add(
-              WebNetInterface(name: name, addresses: addrs),
-            );
-          }
-        }
+        _applyNetworkInterfacesResponse(snap);
       }
     } catch (_) {
       // Ignore snapshot errors in offline test environments
@@ -323,6 +360,7 @@ class WebFileSystem {
     }
     await initialize();
     final norm = normalize(rawPath);
+    await _waitPath(norm);
     var previous = _nodes[norm];
     // The core may update a rule provider without going through this browser.
     // Validate complete cached files by metadata before reusing their bytes.
@@ -364,10 +402,21 @@ class WebFileSystem {
 
   bool exists(String rawPath) => stat(rawPath) != null;
 
+  Future<bool> existsAsync(String rawPath) async =>
+      (await statAsync(rawPath)) != null;
+
   bool isDirectory(String rawPath) => stat(rawPath)?.isDir == true;
+
+  Future<bool> isDirectoryAsync(String rawPath) async =>
+      (await statAsync(rawPath))?.isDir == true;
 
   bool isFile(String rawPath) {
     final node = stat(rawPath);
+    return node != null && !node.isDir;
+  }
+
+  Future<bool> isFileAsync(String rawPath) async {
+    final node = await statAsync(rawPath);
     return node != null && !node.isDir;
   }
 
@@ -459,20 +508,84 @@ class WebFileSystem {
     );
   }
 
+  Future<void> writeBytesAsync(
+    String rawPath,
+    List<int> data, {
+    bool append = false,
+  }) async {
+    ensureInitialized();
+    final norm = normalize(rawPath);
+    _ensureParentDirsInMemory(norm);
+    final incoming = data is Uint8List ? data : Uint8List.fromList(data);
+    Uint8List finalBytes;
+    if (append && await isFileAsync(norm)) {
+      final existing = await readBytesAsync(norm);
+      final builder = BytesBuilder(copy: false)
+        ..add(existing)
+        ..add(incoming);
+      finalBytes = builder.toBytes();
+    } else {
+      finalBytes = Uint8List.fromList(incoming);
+    }
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _nodes[norm] = VfsNode(
+      path: norm,
+      isDir: false,
+      size: finalBytes.length,
+      mtimeMs: now,
+      bytes: finalBytes,
+    );
+
+    if (norm.startsWith('/downloads/')) {
+      final filename = p.posix.basename(norm);
+      JsBridge.triggerDownload(filename, finalBytes);
+      return;
+    }
+
+    final mode = append ? 'append' : 'write';
+    final payload = append ? incoming : finalBytes;
+    final url = '/api/fs/write?path=${Uri.encodeQueryComponent(norm)}&mode=$mode';
+    await _enqueuePath(norm, () async {
+      await JsBridge.asyncBinaryWrite(url, payload);
+    });
+  }
+
   void mkdir(String rawPath, {bool recursive = false}) {
     ensureInitialized();
     final norm = normalize(rawPath);
     _mutationGeneration++;
+    final alreadyDir = _nodes[norm]?.isDir == true;
     if (recursive) {
       _ensureParentDirsInMemory('$norm/child');
     } else {
       _nodes[norm] = VfsNode(path: norm, isDir: true);
     }
-    if (!_isLocalOnlyPath(norm)) {
+    if (!alreadyDir && !_isLocalOnlyPath(norm)) {
       JsBridge.syncJsonRequest(
         'POST',
         '/api/fs/mkdir?path=${Uri.encodeQueryComponent(norm)}&recursive=$recursive',
       );
+    }
+  }
+
+  Future<void> mkdirAsync(String rawPath, {bool recursive = false}) async {
+    await initialize();
+    final norm = normalize(rawPath);
+    _mutationGeneration++;
+    final alreadyDir = _nodes[norm]?.isDir == true;
+    if (recursive) {
+      _ensureParentDirsInMemory('$norm/child');
+    } else {
+      _nodes[norm] = VfsNode(path: norm, isDir: true);
+    }
+    if (!alreadyDir && !_isLocalOnlyPath(norm)) {
+      await _enqueuePath(norm, () async {
+        await JsBridge.asyncJsonRequest(
+          'POST',
+          '/api/fs/mkdir?path=${Uri.encodeQueryComponent(norm)}&recursive=$recursive',
+        );
+      });
     }
   }
 
@@ -493,6 +606,63 @@ class WebFileSystem {
     }
   }
 
+  Future<void> deleteAsync(String rawPath, {bool recursive = false}) async {
+    await initialize();
+    final norm = normalize(rawPath);
+    _mutationGeneration++;
+    _nodes.remove(norm);
+    if (recursive) {
+      final prefix = '$norm/';
+      _nodes.removeWhere((key, _) => key.startsWith(prefix));
+    }
+    if (!_isLocalOnlyPath(norm)) {
+      await _enqueuePath(norm, () async {
+        await JsBridge.asyncJsonRequest(
+          'POST',
+          '/api/fs/delete?path=${Uri.encodeQueryComponent(norm)}&recursive=$recursive',
+        );
+      });
+    }
+  }
+
+  void _applyRenameInMemory(String from, String to, VfsNode existing) {
+    _ensureParentDirsInMemory(to);
+    if (existing.isDir) {
+      final prefix = '$from/';
+      final updates = <String, VfsNode>{};
+      final removals = <String>[from];
+      for (final entry in _nodes.entries) {
+        if (entry.key.startsWith(prefix)) {
+          final suffix = entry.key.substring(from.length);
+          final newPath = '$to$suffix';
+          removals.add(entry.key);
+          updates[newPath] = VfsNode(
+            path: newPath,
+            isDir: entry.value.isDir,
+            size: entry.value.size,
+            mtimeMs: entry.value.mtimeMs,
+            bytes: entry.value.bytes,
+          );
+        }
+      }
+      for (final k in removals) {
+        _nodes.remove(k);
+      }
+      _nodes[to] = VfsNode(path: to, isDir: true, mtimeMs: existing.mtimeMs);
+      _nodes.addAll(updates);
+    } else {
+      final bytes = existing.bytes;
+      _nodes.remove(from);
+      _nodes[to] = VfsNode(
+        path: to,
+        isDir: false,
+        size: existing.size,
+        mtimeMs: DateTime.now().millisecondsSinceEpoch,
+        bytes: bytes,
+      );
+    }
+  }
+
   void rename(String fromRaw, String toRaw) {
     ensureInitialized();
     final from = normalize(fromRaw);
@@ -502,41 +672,7 @@ class WebFileSystem {
 
     final existing = stat(from);
     if (existing != null) {
-      _ensureParentDirsInMemory(to);
-      if (existing.isDir) {
-        final prefix = '$from/';
-        final updates = <String, VfsNode>{};
-        final removals = <String>[from];
-        for (final entry in _nodes.entries) {
-          if (entry.key.startsWith(prefix)) {
-            final suffix = entry.key.substring(from.length);
-            final newPath = '$to$suffix';
-            removals.add(entry.key);
-            updates[newPath] = VfsNode(
-              path: newPath,
-              isDir: entry.value.isDir,
-              size: entry.value.size,
-              mtimeMs: entry.value.mtimeMs,
-              bytes: entry.value.bytes,
-            );
-          }
-        }
-        for (final k in removals) {
-          _nodes.remove(k);
-        }
-        _nodes[to] = VfsNode(path: to, isDir: true, mtimeMs: existing.mtimeMs);
-        _nodes.addAll(updates);
-      } else {
-        final bytes = existing.bytes;
-        _nodes.remove(from);
-        _nodes[to] = VfsNode(
-          path: to,
-          isDir: false,
-          size: existing.size,
-          mtimeMs: DateTime.now().millisecondsSinceEpoch,
-          bytes: bytes,
-        );
-      }
+      _applyRenameInMemory(from, to, existing);
     }
 
     if (to.startsWith('/downloads/')) {
@@ -548,6 +684,32 @@ class WebFileSystem {
     JsBridge.syncJsonRequest('POST', '/api/fs/rename', {
       'from': from,
       'to': to,
+    });
+  }
+
+  Future<void> renameAsync(String fromRaw, String toRaw) async {
+    await initialize();
+    final from = normalize(fromRaw);
+    final to = normalize(toRaw);
+    if (from == to) return;
+    _mutationGeneration++;
+
+    final existing = await statAsync(from);
+    if (existing != null) {
+      _applyRenameInMemory(from, to, existing);
+    }
+
+    if (to.startsWith('/downloads/')) {
+      final bytes = _nodes[to]?.bytes ?? await readBytesAsync(from);
+      JsBridge.triggerDownload(p.posix.basename(to), bytes);
+      return;
+    }
+
+    await _enqueuePaths([from, to], () async {
+      await JsBridge.asyncJsonRequest('POST', '/api/fs/rename', {
+        'from': from,
+        'to': to,
+      });
     });
   }
 
@@ -571,11 +733,6 @@ class WebFileSystem {
     }
 
     final srcNode = stat(from);
-    if (srcNode != null && srcNode.bytes != null) {
-      writeBytes(to, srcNode.bytes!);
-      return;
-    }
-
     final res = JsBridge.syncJsonRequest('POST', '/api/fs/copy', {
       'from': from,
       'to': to,
@@ -588,7 +745,57 @@ class WebFileSystem {
       mtimeMs:
           (res['mtimeMs'] as num?)?.toInt() ??
           DateTime.now().millisecondsSinceEpoch,
+      bytes: srcNode?.bytes != null ? Uint8List.fromList(srcNode!.bytes!) : null,
     );
+  }
+
+  Future<void> copyAsync(String fromRaw, String toRaw) async {
+    await initialize();
+    final from = normalize(fromRaw);
+    final to = normalize(toRaw);
+    if (from == to) return;
+    _mutationGeneration++;
+
+    if (to.startsWith('/downloads/')) {
+      final bytes = await readBytesAsync(from);
+      _nodes[to] = VfsNode(
+        path: to,
+        isDir: false,
+        size: bytes.length,
+        bytes: bytes,
+      );
+      JsBridge.triggerDownload(p.posix.basename(to), bytes);
+      return;
+    }
+
+    final srcNode = await statAsync(from);
+    _ensureParentDirsInMemory(to);
+    _nodes[to] = VfsNode(
+      path: to,
+      isDir: false,
+      size: srcNode?.size ?? 0,
+      mtimeMs: DateTime.now().millisecondsSinceEpoch,
+      bytes: srcNode?.bytes != null ? Uint8List.fromList(srcNode!.bytes!) : null,
+    );
+
+    await _enqueuePaths([from, to], () async {
+      final res = await JsBridge.asyncJsonRequest('POST', '/api/fs/copy', {
+        'from': from,
+        'to': to,
+      });
+      if (res['ok'] == true) {
+        final node = _nodes[to];
+        if (node != null) {
+          node.size = (res['size'] as num?)?.toInt() ?? node.size;
+          node.mtimeMs = (res['mtimeMs'] as num?)?.toInt() ?? node.mtimeMs;
+        }
+      } else if (srcNode?.bytes != null) {
+        await JsBridge.asyncBinaryWrite(
+          '/api/fs/write?path=${Uri.encodeQueryComponent(to)}&mode=write',
+          srcNode!.bytes!,
+        );
+      }
+    });
   }
 
   List<VfsNode> list(String rawDir, {bool recursive = false}) {

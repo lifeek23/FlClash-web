@@ -1,6 +1,10 @@
 services:
   flclash-web:
-    image: ghcr.io/lifeek23/flclash-web:0.9.5-web.1
+    image: flclash-web:0.9.7-web.1  # 使用 README 中的本地构建镜像
+    build:
+      context: .
+      args:
+        FLCLASH_SOURCE_COMMIT: d488ab617865816df06690b39a98f5a14c9b7f46
     container_name: flclash-web
     restart: unless-stopped
     ports:

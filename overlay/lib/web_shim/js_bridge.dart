@@ -16,6 +16,15 @@ external JSPromise<JSString> _jsAsyncJsonRequest(
   JSString? jsonBody,
 );
 
+@JS('window.__flclashWeb.asyncBinaryWrite')
+external JSPromise<JSString> _jsAsyncBinaryWrite(
+  JSString url,
+  JSUint8Array bytes,
+);
+
+@JS('window.__flclashWeb.asyncReadBytes')
+external JSPromise<JSUint8Array?> _jsAsyncReadBytes(JSString vpath);
+
 @JS('window.__flclashWeb.syncJsonRequest')
 external JSString _jsSyncJsonRequest(
   JSString method,
@@ -24,7 +33,13 @@ external JSString _jsSyncJsonRequest(
 );
 
 @JS('window.__flclashWeb.syncBinaryWrite')
-external JSString _jsSyncBinaryWrite(JSString url, JSString base64Body);
+external JSString _jsSyncBinaryWrite(
+  JSString url,
+  JSUint8Array bytes,
+);
+
+@JS('window.__flclashWeb.registerBeforeUnload')
+external void _jsRegisterBeforeUnload(JSFunction callback);
 
 @JS('window.__flclashWeb.asyncReadFile')
 external JSPromise<_JsFileReadResult> _jsAsyncReadFile(
@@ -113,6 +128,12 @@ class JsBridge {
     _jsWindowOpen(url.toJS, '_blank'.toJS);
   }
 
+  static void registerBeforeUnload(void Function() callback) {
+    try {
+      _jsRegisterBeforeUnload(callback.toJS);
+    } catch (_) {}
+  }
+
   static Future<Map<String, dynamic>> asyncJsonRequest(
     String method,
     String url, [
@@ -142,6 +163,39 @@ class JsBridge {
     }
   }
 
+  static Future<Map<String, dynamic>> asyncBinaryWrite(
+    String url,
+    Uint8List bytes,
+  ) async {
+    try {
+      final jsString = await _jsAsyncBinaryWrite(url.toJS, bytes.toJS).toDart;
+      final raw = jsString.toDart;
+      final outer = jsonDecode(raw) as Map<String, dynamic>;
+      final status = outer['status'] as int? ?? 500;
+      final text = outer['text'] as String? ?? '';
+      if (status >= 200 && status < 300 && text.isNotEmpty) {
+        try {
+          return jsonDecode(text) as Map<String, dynamic>;
+        } catch (_) {
+          return {'ok': true};
+        }
+      }
+      return {'ok': false, 'status': status, 'error': outer['error'] ?? text};
+    } catch (e) {
+      return {'ok': false, 'status': 500, 'error': e.toString()};
+    }
+  }
+
+  static Future<Uint8List?> asyncReadBytes(String vpath) async {
+    try {
+      final jsBytes = await _jsAsyncReadBytes(vpath.toJS).toDart;
+      if (jsBytes == null) return null;
+      return Uint8List.fromList(jsBytes.toDart);
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Map<String, dynamic> syncJsonRequest(
     String method,
     String url, [
@@ -166,8 +220,7 @@ class JsBridge {
   }
 
   static Map<String, dynamic> syncBinaryWrite(String url, Uint8List bytes) {
-    final b64 = base64Encode(bytes);
-    final raw = _jsSyncBinaryWrite(url.toJS, b64.toJS).toDart;
+    final raw = _jsSyncBinaryWrite(url.toJS, bytes.toJS).toDart;
     final outer = jsonDecode(raw) as Map<String, dynamic>;
     final status = outer['status'] as int? ?? 500;
     final text = outer['text'] as String? ?? '';

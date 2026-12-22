@@ -9,6 +9,10 @@ abstract base class Opaque extends NativeType {
   const Opaque();
 }
 
+final class Dart_CObject extends Opaque {
+  const Dart_CObject();
+}
+
 final class Void extends NativeType {
   const Void();
 }
@@ -47,6 +51,10 @@ final class Uint64 extends NativeType {
 
 final class IntPtr extends NativeType {
   const IntPtr();
+}
+
+final class UintPtr extends NativeType {
+  const UintPtr();
 }
 
 final class Size extends NativeType {
@@ -220,6 +228,16 @@ extension PointerPointer<T extends NativeType> on Pointer<Pointer<T>> {
   set value(Pointer<T> v) => _value = v;
   Pointer<T> operator [](int index) => value;
   void operator []=(int index, Pointer<T> v) => value = v;
+}
+
+extension StructPointer<T extends Struct> on Pointer<T> {
+  T get ref => Struct.create<T>();
+}
+
+abstract final class NativeApi {
+  static Pointer<Void> get initializeApiDLData => Pointer<Void>.fromAddress(0);
+  static Pointer<NativeFunction<Int8 Function(Int64, Pointer<Dart_CObject>)>>
+  get postCObject => Pointer.fromAddress(0);
 }
 
 extension NativeFunctionPointer<NF extends Function>

@@ -78,7 +78,8 @@ void main(List<String> args) async {
 }
 """
 
-RUST_API_PUBSPEC_WEB = """name: rust_api
+def make_native_pubspec_web(pkg_name: str) -> str:
+    return f"""name: {pkg_name}
 description: "Flutter Rust Bridge FFI package (Web shim mode)."
 version: 0.0.1
 publish_to: none
@@ -90,6 +91,7 @@ environment:
 dependencies:
   archive: any
   code_assets: ^1.2.1
+  crypto: any
   flutter:
     sdk: flutter
   flutter_rust_bridge: 2.13.0
@@ -181,16 +183,17 @@ LIB_IMPORT_REWRITES = [
     ),
 ]
 
-CODE_FORGE_IMPORT_REWRITES = [
-    (
-        re.compile(r"""^(import|export)\s+['"]dart:io['"](.*)$""", re.MULTILINE),
-        r"\1 'package:rust_api/dart_io.dart'\2",
-    ),
-    (
-        re.compile(r"""^(import|export)\s+['"]dart:isolate['"](.*)$""", re.MULTILINE),
-        r"\1 'package:rust_api/dart_io.dart'\2",
-    ),
-]
+def make_code_forge_import_rewrites(native_pkg: str):
+    return [
+        (
+            re.compile(r"""^(import|export)\s+['"]dart:io['"](.*)$""", re.MULTILINE),
+            rf"\1 'package:{native_pkg}/dart_io.dart'\2",
+        ),
+        (
+            re.compile(r"""^(import|export)\s+['"]dart:isolate['"](.*)$""", re.MULTILINE),
+            rf"\1 'package:{native_pkg}/dart_io.dart'\2",
+        ),
+    ]
 
 
 def dedupe_imports(text: str) -> str:
@@ -198,8 +201,10 @@ def dedupe_imports(text: str) -> str:
     out_lines = []
     for line in text.splitlines(keepends=True):
         stripped = line.strip()
-        if stripped.startswith("import 'package:fl_clash/web_shim/") or stripped.startswith(
-            "import 'package:rust_api/"
+        if (
+            stripped.startswith("import 'package:fl_clash/web_shim/")
+            or stripped.startswith("import 'package:rust_api/")
+            or stripped.startswith("import 'package:native/")
         ):
             if stripped in seen:
                 continue
@@ -246,32 +251,8 @@ ASYNC_FILE_PATCHES = {
             "}",
         ),
     ],
-    'lib/core/spill.dart': [
-        (
-            'Map<String, Object?> _readSpilledResponse((String, CoreResultModel?) request) {',
-            'Future<Map<String, Object?>> _readSpilledResponse(\n'
-            '  (String, CoreResultModel?) request,\n'
-            ') async {',
-        ),
-        ('.convert(file.readAsBytesSync());', '.convert(await file.readAsBytes());'),
-        (
-            'String _readSpilledText(String path) {',
-            'Future<String> _readSpilledText(String path) async {',
-        ),
-        ('return file.readAsStringSync();', 'return await file.readAsString();'),
-        ('file.deleteSync();', 'await file.delete();'),
-    ],
     'lib/views/profiles/profiles.dart': [
         ('        mFile.readAsBytesSync(),', '        await mFile.readAsBytes(),'),
-    ],
-    'lib/views/dashboard/widgets/profile_detail.dart': [
-        (
-            'ConfigCounts? _countConfigFile(String path) {',
-            'Future<ConfigCounts?> _countConfigFile(String path) async {',
-        ),
-        ('file.lengthSync() > _maxCountedConfigBytes', 'await file.length() > _maxCountedConfigBytes'),
-        ('loadYaml(file.readAsStringSync())', 'loadYaml(await file.readAsString())'),
-        ('/// Parsed in an isolate: a large profile takes far longer than a frame.\n', ''),
     ],
     'lib/views/proxies/providers.dart': [
         (
@@ -323,6 +304,63 @@ def patch_async_file_consumers(backups):
             path.write_text(modified, encoding='utf-8')
 
 
+def patch_web_focus(backups):
+    # 4k. Never lock out Flutter focus on Web via HiddenWindowFocusGuard / hidden desktop window state
+    # (Fixes issue #3: silentLaunch=true or window.hide() leaves Window._shown == false permanently on Web)
+    window_path = FLCLASH_DIR / "lib" / "common" / "window.dart"
+    if window_path.exists():
+        content = window_path.read_text(encoding="utf-8")
+        modified = content
+        modified = modified.replace(
+            "  final _shown = ValueNotifier(false);",
+            "  final _shown = ValueNotifier(true);",
+            1,
+        )
+        modified = modified.replace(
+            "  Future<void> _hideWindow() => _turn(false, desktopWindow.hide);",
+            "  Future<void> _hideWindow() async {}",
+            1,
+        )
+        if modified != content:
+            save_original(backups, window_path)
+            window_path.write_text(modified, encoding="utf-8")
+
+    application_path = FLCLASH_DIR / "lib" / "application.dart"
+    if application_path.exists():
+        content = application_path.read_text(encoding="utf-8")
+        target_guard = (
+            "        final desktopWindow = window;\n"
+            "        return desktopWindow == null\n"
+            "            ? prismApp\n"
+            "            : HiddenWindowFocusGuard(\n"
+            "                shown: desktopWindow.shown,\n"
+            "                child: prismApp,\n"
+            "              );"
+        )
+        if target_guard in content:
+            save_original(backups, application_path)
+            application_path.write_text(
+                content.replace(target_guard, "        return prismApp;", 1),
+                encoding="utf-8",
+            )
+
+    bootstrap_path = FLCLASH_DIR / "lib" / "bootstrap.dart"
+    if bootstrap_path.exists():
+        content = bootstrap_path.read_text(encoding="utf-8")
+        target_silent = (
+            "    if (!_container.read(appSettingProvider).silentLaunch) {\n"
+            "      unawaited(window?.show());\n"
+            "    } else {\n"
+            "      unawaited(window?.hide());\n"
+            "    }"
+        )
+        if target_silent in content:
+            save_original(backups, bootstrap_path)
+            bootstrap_path.write_text(
+                content.replace(target_silent, "    unawaited(window?.show());", 1),
+                encoding="utf-8",
+            )
+
 def apply_patches():
     if BACKUP_MANIFEST.exists():
         print("[prepare_web] Existing backup manifest found; reverting first to ensure clean state...")
@@ -342,6 +380,11 @@ def apply_patches():
 
 def _apply_patches(backups, created_files):
 
+    # Pub resolves the Web plugin dependencies into the upstream lockfile.
+    remember_target(backups, created_files, FLCLASH_DIR / "pubspec.lock")
+    # Flutter can regenerate the localization delegates when SDK versions differ.
+    remember_target(backups, created_files, FLCLASH_DIR / "lib/l10n/l10n.dart")
+
     # 0. Copy overlay files into FlClash directory if overlay exists
     if OVERLAY_DIR.exists():
         for root, dirs, files in os.walk(OVERLAY_DIR):
@@ -354,9 +397,13 @@ def _apply_patches(backups, created_files):
                 shutil.copy2(src_path, dst_path)
 
     web_shim_dir = FLCLASH_DIR / "lib" / "web_shim"
-    rust_api_lib = FLCLASH_DIR / "plugins" / "rust_api" / "lib"
+    native_pkg = "native" if (FLCLASH_DIR / "plugins" / "native").exists() else "rust_api"
+    native_plugin_dir = FLCLASH_DIR / "plugins" / native_pkg
+    native_plugin_lib = native_plugin_dir / "lib"
+    native_plugin_lib.mkdir(parents=True, exist_ok=True)
+    print(f"[prepare_web] Detected upstream native plugin package: plugins/{native_pkg}")
 
-    # 1. Copy canonical core shims into plugins/rust_api/lib so both code_forge and fl_clash share identical types
+    # 1. Copy canonical core shims into plugins/<native_pkg>/lib so both code_forge and fl_clash share identical types
     shared_shim_files = [
         "js_bridge.dart",
         "vfs.dart",
@@ -369,55 +416,55 @@ def _apply_patches(backups, created_files):
     ]
     for fname in shared_shim_files:
         src = web_shim_dir / fname
-        dst = rust_api_lib / fname
+        dst = native_plugin_lib / fname
         remember_target(backups, created_files, dst)
         shutil.copyfile(src, dst)
 
-        # Replace web_shim/<fname> with a re-export of package:rust_api/<fname>
+        # Replace web_shim/<fname> with a re-export of package:<native_pkg>/<fname>
         save_original(backups, src)
-        src.write_text(f"export 'package:rust_api/{fname}';\n", encoding="utf-8")
+        src.write_text(f"export 'package:{native_pkg}/{fname}';\n", encoding="utf-8")
 
-    # Copy rust_api.dart into plugins/rust_api/lib/rust_api.dart
-    rust_api_main_src = web_shim_dir / "rust_api.dart"
-    rust_api_main_dst = rust_api_lib / "rust_api.dart"
-    remember_target(backups, created_files, rust_api_main_dst)
-    shutil.copyfile(rust_api_main_src, rust_api_main_dst)
+    # Copy rust_api.dart into plugins/<native_pkg>/lib/<native_pkg>.dart
+    native_main_src = web_shim_dir / "rust_api.dart"
+    native_main_dst = native_plugin_lib / f"{native_pkg}.dart"
+    remember_target(backups, created_files, native_main_dst)
+    shutil.copyfile(native_main_src, native_main_dst)
 
-    save_original(backups, rust_api_main_src)
-    rust_api_main_src.write_text("export 'package:rust_api/rust_api.dart';\n", encoding="utf-8")
+    save_original(backups, native_main_src)
+    native_main_src.write_text(f"export 'package:{native_pkg}/{native_pkg}.dart';\n", encoding="utf-8")
 
-    # Update plugins/rust_api/lib/editor.dart
-    rust_api_editor_entry = rust_api_lib / "editor.dart"
-    remember_target(backups, created_files, rust_api_editor_entry)
-    rust_api_editor_entry.write_text("export 'rust_api_editor.dart';\n", encoding="utf-8")
+    # Update plugins/<native_pkg>/lib/editor.dart
+    native_editor_entry = native_plugin_lib / "editor.dart"
+    remember_target(backups, created_files, native_editor_entry)
+    native_editor_entry.write_text("export 'rust_api_editor.dart';\n", encoding="utf-8")
 
-    # Update plugins/rust_api/lib/window.dart
-    rust_api_window_entry = rust_api_lib / "window.dart"
-    if rust_api_window_entry.exists():
-        save_original(backups, rust_api_window_entry)
-        rust_api_window_entry.write_text("export 'rust_api_window.dart';\n", encoding="utf-8")
+    # Update plugins/<native_pkg>/lib/window.dart
+    native_window_entry = native_plugin_lib / "window.dart"
+    if native_window_entry.exists():
+        save_original(backups, native_window_entry)
+        native_window_entry.write_text("export 'rust_api_window.dart';\n", encoding="utf-8")
 
-    # Update plugins/rust_api/lib/tray.dart
-    rust_api_tray_entry = rust_api_lib / "tray.dart"
-    if rust_api_tray_entry.exists():
-        save_original(backups, rust_api_tray_entry)
-        rust_api_tray_entry.write_text("export 'rust_api_tray.dart';\n", encoding="utf-8")
+    # Update plugins/<native_pkg>/lib/tray.dart
+    native_tray_entry = native_plugin_lib / "tray.dart"
+    if native_tray_entry.exists():
+        save_original(backups, native_tray_entry)
+        native_tray_entry.write_text("export 'rust_api_tray.dart';\n", encoding="utf-8")
 
-    # Update plugins/rust_api/lib/link.dart
-    rust_api_link_entry = rust_api_lib / "link.dart"
-    if rust_api_link_entry.exists():
-        save_original(backups, rust_api_link_entry)
-        rust_api_link_entry.write_text("export 'rust_api_link.dart';\n", encoding="utf-8")
+    # Update plugins/<native_pkg>/lib/link.dart
+    native_link_entry = native_plugin_lib / "link.dart"
+    if native_link_entry.exists():
+        save_original(backups, native_link_entry)
+        native_link_entry.write_text("export 'rust_api_link.dart';\n", encoding="utf-8")
 
-    # Update plugins/rust_api/pubspec.yaml
-    rust_api_pubspec = FLCLASH_DIR / "plugins" / "rust_api" / "pubspec.yaml"
-    save_original(backups, rust_api_pubspec)
-    rust_api_pubspec.write_text(RUST_API_PUBSPEC_WEB, encoding="utf-8")
+    # Update plugins/<native_pkg>/pubspec.yaml
+    native_pubspec = native_plugin_dir / "pubspec.yaml"
+    save_original(backups, native_pubspec)
+    native_pubspec.write_text(make_native_pubspec_web(native_pkg), encoding="utf-8")
 
-    # 2. Neutralize native build hooks in plugins/setup and plugins/rust_api
+    # 2. Neutralize native build hooks in plugins/setup and plugins/<native_pkg>
     for hook_path in [
         FLCLASH_DIR / "plugins" / "setup" / "hook" / "build.dart",
-        FLCLASH_DIR / "plugins" / "rust_api" / "hook" / "build.dart",
+        native_plugin_dir / "hook" / "build.dart",
     ]:
         if hook_path.exists():
             save_original(backups, hook_path)
@@ -454,8 +501,17 @@ def _apply_patches(backups, created_files):
     setup_action_path = FLCLASH_DIR / "lib" / "providers" / "actions" / "setup.dart"
     if setup_action_path.exists():
         content = setup_action_path.read_text(encoding="utf-8")
-        target = "Future<DateTime?> serviceStartTime() async => service?.getRunTime();"
-        replacement = (
+        target_v096 = "Future<int?> restoreService(bool autoRun) => Future.value(autoRun ? 0 : null);"
+        replacement_v096 = (
+            "Future<int?> restoreService(bool autoRun) async {\n"
+            "    if (WebFileSystem.instance.isCoreListening && WebFileSystem.instance.coreStartTimeMs > 0) {\n"
+            "      return WebFileSystem.instance.coreStartTimeMs;\n"
+            "    }\n"
+            "    return autoRun ? 0 : null;\n"
+            "  }"
+        )
+        target_v095 = "Future<DateTime?> serviceStartTime() async => service?.getRunTime();"
+        replacement_v095 = (
             "Future<DateTime?> serviceStartTime() async {\n"
             "    if (WebFileSystem.instance.isCoreListening && WebFileSystem.instance.coreStartTimeMs > 0) {\n"
             "      return DateTime.fromMillisecondsSinceEpoch(WebFileSystem.instance.coreStartTimeMs);\n"
@@ -463,9 +519,12 @@ def _apply_patches(backups, created_files):
             "    return service?.getRunTime();\n"
             "  }"
         )
-        if target in content:
+        if target_v096 in content:
             save_original(backups, setup_action_path)
-            setup_action_path.write_text(content.replace(target, replacement, 1), encoding="utf-8")
+            setup_action_path.write_text(content.replace(target_v096, replacement_v096, 1), encoding="utf-8")
+        elif target_v095 in content:
+            save_original(backups, setup_action_path)
+            setup_action_path.write_text(content.replace(target_v095, replacement_v095, 1), encoding="utf-8")
 
     # 4b. Patch FileImage(File(path)) in lib/plugins/app.dart & app_icon.dart and pushClipRSuperellipse in lib/ui/liquid_glass.dart
     for plugin_rel in ("app.dart", "app_icon.dart"):
@@ -728,10 +787,10 @@ def _apply_patches(backups, created_files):
             layout_path.write_text(content, encoding="utf-8")
 
     # Also export vfs.dart from dart_io.dart so WebFileSystem is in scope in action.dart
-    rust_dart_io = rust_api_lib / "dart_io.dart"
-    rust_dart_io_text = rust_dart_io.read_text(encoding="utf-8")
-    if "export 'vfs.dart';" not in rust_dart_io_text:
-        rust_dart_io.write_text("export 'vfs.dart';\n" + rust_dart_io_text, encoding="utf-8")
+    native_dart_io = native_plugin_lib / "dart_io.dart"
+    native_dart_io_text = native_dart_io.read_text(encoding="utf-8")
+    if "export 'vfs.dart';" not in native_dart_io_text:
+        native_dart_io.write_text("export 'vfs.dart';\n" + native_dart_io_text, encoding="utf-8")
 
     # 4f. Update external-controller default bind address to 0.0.0.0:9090 for Docker/remote access
     enum_path = FLCLASH_DIR / "lib" / "enum" / "enum.dart"
@@ -765,14 +824,14 @@ def _apply_patches(backups, created_files):
     prism_liquid_glass = FLCLASH_DIR / "plugins" / "prism_ui" / "lib" / "liquid_glass.dart"
     if prism_liquid_glass.exists():
         content = prism_liquid_glass.read_text(encoding="utf-8")
-        target_str = "builder.pushClipRSuperellipse(corners.toRSuperellipse(rect));"
-        if target_str in content:
+        modified = re.sub(
+            r"builder\.pushClipRSuperellipse\(([^,)]+)\);",
+            r"builder.pushClipRSuperellipse(\1, clipBehavior: ui.Clip.antiAlias);",
+            content,
+        )
+        if modified != content:
             save_original(backups, prism_liquid_glass)
-            content = content.replace(
-                target_str,
-                "builder.pushClipRSuperellipse(corners.toRSuperellipse(rect), clipBehavior: ui.Clip.antiAlias);",
-            )
-            prism_liquid_glass.write_text(content, encoding="utf-8")
+            prism_liquid_glass.write_text(modified, encoding="utf-8")
 
     # 4i. On Web, Database.readApart should reuse the open WASM connection instead of spawning a second NativeDatabase handle
     database_path = FLCLASH_DIR / "lib" / "database" / "database.dart"
@@ -883,8 +942,18 @@ def _apply_patches(backups, created_files):
             1,
         )
         modified = modified.replace(
+            "  required Int64List details,",
+            "  required List<int> details,",
+            1,
+        )
+        modified = modified.replace(
             "  final ids = Int64List(length);\n  final details = Int64List(length);\n  final samples = Int64List(length * _stride);",
             "  final ids = List<int>.filled(length, 0);\n  final details = List<int>.filled(length, 0);\n  final samples = List<int>.filled(length * _stride, 0);",
+            1,
+        )
+        modified = modified.replace(
+            "  final ids = Int64List(length);\n  final detailHashes = Int64List(length);\n  final samples = Int64List(length * _stride);",
+            "  final ids = List<int>.filled(length, 0);\n  final detailHashes = List<int>.filled(length, 0);\n  final samples = List<int>.filled(length * _stride, 0);",
             1,
         )
         modified = modified.replace("  Int64List samples,", "  List<int> samples,", 1)
@@ -930,6 +999,11 @@ def _apply_patches(backups, created_files):
             1,
         )
         modified = modified.replace(
+            "    Int64List details,",
+            "    List<int> details,",
+            1,
+        )
+        modified = modified.replace(
             "Int64List grown(Int64List from) => Int64List(capacity)..setAll(0, from);",
             "List<int> grown(List<int> from) => List<int>.filled(capacity, 0)..setAll(0, from);",
             1,
@@ -939,6 +1013,160 @@ def _apply_patches(backups, created_files):
             conn_log_path.write_text(modified, encoding="utf-8")
 
     patch_async_file_consumers(backups)
+
+    app_provider_path = FLCLASH_DIR / "lib" / "providers" / "app.dart"
+    if app_provider_path.exists():
+        content = app_provider_path.read_text(encoding="utf-8")
+        modified = content.replace(
+            "  void poll(List<TrackerInfo> open, Int64List details, DateTime readAt) =>",
+            "  void poll(List<TrackerInfo> open, List<int> details, DateTime readAt) =>",
+            1,
+        )
+        if modified != content:
+            save_original(backups, app_provider_path)
+            app_provider_path.write_text(modified, encoding="utf-8")
+
+    conn_poller_path = FLCLASH_DIR / "lib" / "views" / "connection" / "connection_poller.dart"
+    if conn_poller_path.exists():
+        content = conn_poller_path.read_text(encoding="utf-8")
+        modified = content.replace(
+            "      : (trackers: const <TrackerInfo>[], details: Int64List(0));",
+            "      : (trackers: const <TrackerInfo>[], details: const <int>[]);",
+            1,
+        )
+        if modified != content:
+            save_original(backups, conn_poller_path)
+            conn_poller_path.write_text(modified, encoding="utf-8")
+
+    conn_book_path = FLCLASH_DIR / "lib" / "core" / "api" / "connection_book.dart"
+    if conn_book_path.exists():
+        content = conn_book_path.read_text(encoding="utf-8")
+        modified = content.replace(
+            "  ({List<TrackerInfo> trackers, Int64List details}) read() {\n"
+            "    final opens = _open.values.toList(growable: false);\n"
+            "    final details = Int64List(opens.length);",
+            "  ({List<TrackerInfo> trackers, List<int> details}) read() {\n"
+            "    final opens = _open.values.toList(growable: false);\n"
+            "    final details = List<int>.filled(opens.length, 0);",
+            1,
+        )
+        if modified != content:
+            save_original(backups, conn_book_path)
+            conn_book_path.write_text(modified, encoding="utf-8")
+
+    proxy_index_path = FLCLASH_DIR / "lib" / "common" / "proxy_index.dart"
+    if proxy_index_path.exists():
+        content = proxy_index_path.read_text(encoding="utf-8")
+        target_proxy_index = (
+            "  final clamped = delay.clamp(-0x80000000, 0x7fffffff);\n"
+            "  return (priority << 33) | ((clamped + 0x80000000) << 1) | (isGroup ? 0 : 1);\n"
+            "}"
+        )
+        replacement_proxy_index = (
+            "  final clamped = delay.clamp(-0x80000000, 0x7fffffff);\n"
+            "  return priority * 0x200000000 + (clamped + 0x80000000) * 2 + (isGroup ? 0 : 1);\n"
+            "}"
+        )
+        target_fast_sort = (
+            "  final keys = Int64List(n);\n"
+            "  var sorted = true;\n"
+            "  var prevRank = 0;\n"
+            "  for (var i = 0; i < n; i++) {\n"
+            "    final name = proxies[i].name;\n"
+            "    // Mirrors getRealSelectedProxyState: non-empty leaf names set group=true.\n"
+            "    final rank =\n"
+            "        groupRanks[name] ??\n"
+            "        _delaySortRank(currentDelayMap?[name] ?? 0, isGroup: name.isNotEmpty);\n"
+            "    keys[i] = (rank << _indexBits) | i;\n"
+            "    if (i > 0 && rank < prevRank) {\n"
+            "      sorted = false;\n"
+            "    }\n"
+            "    prevRank = rank;\n"
+            "  }\n"
+            "  if (sorted) {\n"
+            "    return proxies;\n"
+            "  }\n"
+            "  keys.sort();\n"
+            "  return EqualUnmodifiableListView<Proxy>(\n"
+            "    List<Proxy>.generate(\n"
+            "      n,\n"
+            "      (i) => proxies[keys[i] & _indexMask],\n"
+            "      growable: false,\n"
+            "    ),\n"
+            "  );"
+        )
+        replacement_fast_sort = (
+            "  final ranks = List<int>.filled(n, 0);\n"
+            "  var sorted = true;\n"
+            "  var prevRank = 0;\n"
+            "  for (var i = 0; i < n; i++) {\n"
+            "    final name = proxies[i].name;\n"
+            "    // Mirrors getRealSelectedProxyState: non-empty leaf names set group=true.\n"
+            "    final rank =\n"
+            "        groupRanks[name] ??\n"
+            "        _delaySortRank(currentDelayMap?[name] ?? 0, isGroup: name.isNotEmpty);\n"
+            "    ranks[i] = rank;\n"
+            "    if (i > 0 && rank < prevRank) {\n"
+            "      sorted = false;\n"
+            "    }\n"
+            "    prevRank = rank;\n"
+            "  }\n"
+            "  if (sorted) {\n"
+            "    return proxies;\n"
+            "  }\n"
+            "  final indices = List<int>.generate(n, (i) => i, growable: false);\n"
+            "  indices.sort((a, b) {\n"
+            "    final cmp = ranks[a].compareTo(ranks[b]);\n"
+            "    return cmp != 0 ? cmp : a.compareTo(b);\n"
+            "  });\n"
+            "  return EqualUnmodifiableListView<Proxy>(\n"
+            "    List<Proxy>.generate(\n"
+            "      n,\n"
+            "      (i) => proxies[indices[i]],\n"
+            "      growable: false,\n"
+            "    ),\n"
+            "  );"
+        )
+        modified = content
+        if target_proxy_index in modified:
+            modified = modified.replace(target_proxy_index, replacement_proxy_index, 1)
+        if target_fast_sort in modified:
+            modified = modified.replace(target_fast_sort, replacement_fast_sort, 1)
+        if modified != content:
+            save_original(backups, proxy_index_path)
+            proxy_index_path.write_text(modified, encoding="utf-8")
+
+    # 4l. Strip Windows-only FFI Struct `external` fields in lib/core/desktop/privilege.dart (disallowed by dart2js)
+    privilege_path = FLCLASH_DIR / "lib" / "core" / "desktop" / "privilege.dart"
+    if privilege_path.exists():
+        content = privilege_path.read_text(encoding="utf-8")
+        pattern_win_struct = re.compile(
+            r"final class _ShellExecuteInfoW extends Struct \{.*?^class Windows \{.*?^  /// The installer may be another administrator",
+            re.MULTILINE | re.DOTALL,
+        )
+        replacement_win_struct = (
+            "class Windows {\n"
+            "  static Windows? _instance;\n"
+            "  static const _stillActive = 259;\n\n"
+            "  Windows._internal();\n\n"
+            "  factory Windows() {\n"
+            "    _instance ??= Windows._internal();\n"
+            "    return _instance!;\n"
+            "  }\n\n"
+            "  Future<int?> runas(\n"
+            "    String command,\n"
+            "    String arguments, {\n"
+            "    bool showWindow = true,\n"
+            "    Duration? waitExit,\n"
+            "  }) async => null;\n\n"
+            "  /// The installer may be another administrator"
+        )
+        modified, count = pattern_win_struct.subn(replacement_win_struct, content, count=1)
+        if count > 0 and modified != content:
+            save_original(backups, privilege_path)
+            privilege_path.write_text(modified, encoding="utf-8")
+
+    patch_web_focus(backups)
 
     # 5. Rewrite imports in FlClash/lib/**/*.dart (excluding lib/web_shim/**)
     patched_count = 0
@@ -956,11 +1184,12 @@ def _apply_patches(backups, created_files):
             patched_count += 1
 
     # 6. Rewrite imports in FlClash/plugins/code_forge/lib/**/*.dart
+    code_forge_rewrites = make_code_forge_import_rewrites(native_pkg)
     code_forge_lib = FLCLASH_DIR / "plugins" / "code_forge" / "lib"
     for dart_file in code_forge_lib.rglob("*.dart"):
         original = dart_file.read_text(encoding="utf-8")
         modified = original
-        for pattern, repl in CODE_FORGE_IMPORT_REWRITES:
+        for pattern, repl in code_forge_rewrites:
             modified = pattern.sub(repl, modified)
         modified = dedupe_imports(modified)
         if modified != original:

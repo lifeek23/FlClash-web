@@ -19,7 +19,7 @@
 
 ## 1 Introduction
 
-[FlClash](https://github.com/chen08209/FlClash) is an excellent multi-platform proxy client, but it cannot be easily operated on headless environments such as Linux servers, NAS devices, or soft routers. **FlClash-web compiles the full Flutter UI natively into Flutter Web** (**without VNC or virtual desktop overhead**) and embeds it directly into the Go (Clash.Meta) core binary, delivering a standalone **single executable binary / single Docker container**. It offers minimal resource footprint, zero interaction lag, persistent background proxy execution when closing the browser, and server-side data persistence with zero code intrusion. GitHub Actions checks upstream every 6 hours and keeps build artifacts by default. Publishing is opt-in through `publish_beta`, which publishes `beta-latest` testing images without creating a GitHub Release or advancing `latest`.
+FlClash-web embeds the Flutter Web interface in a Go server and runs the Rust Concord core alongside it. The proxy keeps running when the browser closes. This fork builds test artifacts by default. Select `publish_beta` to publish testing images.
 
 ---
 
@@ -30,7 +30,7 @@ Create a `docker-compose.yml` file:
 ```yaml
 services:
   flclash-web:
-    image: ghcr.io/lifeek23/flclash-web:0.9.5-web.1
+    image: flclash-web:0.9.7-web.1  # Build locally from source
     container_name: flclash-web
     restart: unless-stopped
     ports:
@@ -95,7 +95,7 @@ Create `docker-compose.yml` (assuming assigned IP is `192.168.1.200`):
 ```yaml
 services:
   flclash-web:
-    image: ghcr.io/lifeek23/flclash-web:0.9.5-web.1
+    image: flclash-web:0.9.7-web.1  # Build locally from source
     container_name: flclash-web
     restart: unless-stopped
     networks:
@@ -135,7 +135,7 @@ No local Flutter or Go development environment is required. You can build the co
 
 ```bash
 # 1. Clone repository with submodules
-git clone --recursive https://github.com/lifeek23/flclash-web.git
+git -c url.https://github.com/.insteadOf=git@github.com: clone --recursive https://github.com/lifeek23/flclash-web.git
 cd flclash-web
 
 # 2. Build the checked-out official upstream revision with this fork's overlays
@@ -143,7 +143,7 @@ docker build \
   --build-arg FLCLASH_SOURCE_COMMIT="$(git -C FlClash rev-parse HEAD)" \
   --build-arg VERSION="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' FlClash/pubspec.yaml)-web.$(cat WEB_REVISION)" \
   --build-arg VCS_REF="$(git rev-parse HEAD)" \
-  -t flclash-web:local .
+  -t flclash-web:0.9.7-web.1 .
 ```
 
 ---
@@ -160,7 +160,7 @@ docker build \
 
 ## 1 项目介绍
 
-[FlClash](https://github.com/chen08209/FlClash) 是一款出色的跨平台代理客户端，但在 Linux 服务器、NAS 或软路由等无图形界面环境下难以远程使用。**本项目通过原生 Flutter Web 编译**（**非 VNC / 远程桌面方案**），将完整的 UI 界面直接内嵌至 Go (Clash.Meta) 核心中，实现**单个可执行文件 / 单个 Docker 容器**开箱即用。具备资源占用低、交互零延迟、浏览器关闭不影响后台代理运行、数据服务端持久化等优点，且代码零侵入；GitHub Actions 每 6 小时检测上游，默认仅构建并保存产物；手动勾选 `publish_beta` 才会发布 `beta-latest` 测试镜像，不创建 GitHub Release，也不更新正式 `latest`。
+FlClash-web 将 Flutter Web 界面嵌入 Go 服务端，与 Rust 编写的 Concord 内核一起运行。关闭浏览器后，代理仍可在后台运行。此 fork 默认仅构建测试产物，手动选择 `publish_beta` 才会发布测试镜像。
 
 ---
 
@@ -171,7 +171,7 @@ docker build \
 ```yaml
 services:
   flclash-web:
-    image: ghcr.io/lifeek23/flclash-web:0.9.5-web.1
+    image: flclash-web:0.9.7-web.1  # 按第 4 节在本地构建
     container_name: flclash-web
     restart: unless-stopped
     ports:
@@ -236,7 +236,7 @@ docker network create -d macvlan \
 ```yaml
 services:
   flclash-web:
-    image: ghcr.io/lifeek23/flclash-web:0.9.5-web.1
+    image: flclash-web:0.9.7-web.1  # 按第 4 节在本地构建
     container_name: flclash-web
     restart: unless-stopped
     networks:
@@ -276,7 +276,7 @@ networks:
 
 ```bash
 # 1. 克隆代码（递归拉取子模块）
-git clone --recursive https://github.com/lifeek23/flclash-web.git
+git -c url.https://github.com/.insteadOf=git@github.com: clone --recursive https://github.com/lifeek23/flclash-web.git
 cd flclash-web
 
 # 2. 构建已检出的官方上游版本，应用本 fork 的适配与加载优化
@@ -284,7 +284,7 @@ docker build \
   --build-arg FLCLASH_SOURCE_COMMIT="$(git -C FlClash rev-parse HEAD)" \
   --build-arg VERSION="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' FlClash/pubspec.yaml)-web.$(cat WEB_REVISION)" \
   --build-arg VCS_REF="$(git rev-parse HEAD)" \
-  -t flclash-web:local .
+  -t flclash-web:0.9.7-web.1 .
 ```
 
 ---
@@ -309,17 +309,17 @@ The workflow builds test artifacts by default. Opt-in beta publication uses a
 test build; the run-number tag identifies a specific build.
 Images also receive a `sha-<full commit>` tag and OCI version/source/revision labels.
 
-Both source Docker builds and `build.sh` use Flutter 3.50.1 and Go 1.27.3, enable
+Both source Docker builds and `build.sh` use Flutter 3.50.3 and Go 1.27.3, enable
 Flutter's content-hashed filenames, and embed the same integrity manifest and
 Brotli/gzip variants. Compression is performed during the build, with no Python,
 Brotli encoder, Nginx, or compression sidecar required in the runtime image.
 `Dockerfile.prebuilt` packages the binaries produced by `build.sh` and is used by CI.
 
-For a local standalone build, install `python3-brotli` alongside Flutter/Go, then run:
+For a local standalone build, install `python3-brotli` alongside Flutter, Go and the Rust toolchain pinned by Concord, then run:
 
 ```sh
-git submodule update --init --recursive
-FLCLASH_TAG=v0.9.5 BUILD_ARCHS="amd64 arm64" ./build.sh
+git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --recursive
+FLCLASH_TAG=v0.9.7 ./build.sh
 ```
 
 For a complete source Docker build, initialize the submodules first and pass the
@@ -330,10 +330,7 @@ docker build \
   --build-arg FLCLASH_SOURCE_COMMIT="$(git -C FlClash rev-parse HEAD)" \
   --build-arg VERSION="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' FlClash/pubspec.yaml)-web.$(cat WEB_REVISION)" \
   --build-arg VCS_REF="$(git rev-parse HEAD)" \
-  -t flclash-web:local .
+  -t flclash-web:0.9.7-web.1 .
 ```
 
-The Docker build copies the **patched** core from its web-builder stage. It does
-not compile an unpatched host copy of the upstream core. SQLite is supplied by the
-overlay, avoiding an unnecessary download and ensuring both build paths use the
-same bytes.
+The Docker build packages the Go server with the compiled Web assets and a separate Concord executable.

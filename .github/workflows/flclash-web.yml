@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       upstream_tag:
-        description: 'Official FlClash tag (latest or e.g. v0.9.5)'
+        description: 'Official FlClash tag (latest or e.g. v0.9.7)'
         default: 'latest'
         type: string
       publish_beta:
@@ -25,9 +25,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  UPSTREAM_REPO: chen08209/FlClash
-  FLUTTER_VERSION: '3.50.1'
+  UPSTREAM_REPO: concord-net/FlClash
+  FLUTTER_VERSION: '3.50.3'
   GO_VERSION: '1.27.3'
+  CA_BUNDLE: 'cacert-2026-09-25.pem'
+  CA_BUNDLE_SHA256: 'a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505'
 
 jobs:
   check-upstream:
@@ -69,8 +71,82 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo 'should_build=true' >> "$GITHUB_OUTPUT"
 
-  build-binaries-and-web:
+  build-concord:
+    name: Build Concord Core (linux/${{ matrix.arch }})
     needs: check-upstream
+    if: needs.check-upstream.outputs.should_build == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            os: ubuntu-24.04
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    steps:
+      - name: Use HTTPS for GitHub submodules
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Checkout target upstream FlClash tag
+        env:
+          TARGET_TAG: ${{ needs.check-upstream.outputs.target_tag }}
+        run: |
+          set -e
+          git -C FlClash fetch origin "refs/tags/${TARGET_TAG}:refs/tags/${TARGET_TAG}" 2>/dev/null || \
+          git -C FlClash fetch --tags origin 2>/dev/null || true
+          git -C FlClash checkout -q "${TARGET_TAG}"
+          git -C FlClash submodule update --init --recursive
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake clang libclang-dev perl pkg-config
+
+      - name: Activate Concord pinned Rust toolchain
+        working-directory: FlClash/concord
+        run: rustc --version && cargo --version
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: concord-${{ matrix.arch }}
+          workspaces: FlClash/concord
+
+      - name: Fetch CA certificates bundle
+        run: |
+          bundle=FlClash/concord/assets/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/${CA_BUNDLE}"
+          echo "${CA_BUNDLE_SHA256}  $bundle" | sha256sum -c -
+
+      - name: Build Concord desktop binary
+        working-directory: FlClash/concord
+        run: |
+          cargo build --release --locked -p concord-desktop
+          ls -lh target/release/concord
+          ldd target/release/concord
+
+      - name: Stage Concord binary artifact
+        run: |
+          mkdir -p dist
+          cp -f FlClash/concord/target/release/concord "dist/concord-linux-${{ matrix.arch }}"
+          chmod +x "dist/concord-linux-${{ matrix.arch }}"
+
+      - name: Upload Concord binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: concord-linux-${{ matrix.arch }}
+          path: dist/concord-linux-${{ matrix.arch }}
+          retention-days: 7
+
+  build-binaries-and-web:
+    needs: [check-upstream, build-concord]
     if: needs.check-upstream.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     outputs:
@@ -91,7 +167,7 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
-          cache-dependency-path: FlClash/core/go.sum
+          cache-dependency-path: server/go.sum
       - name: Install asset compression build dependency
         run: sudo apt-get update && sudo apt-get install -y python3-brotli
       - name: Test asset packaging and version rules
@@ -101,13 +177,21 @@ jobs:
           node-version: '24'
       - name: Test resource routing and asynchronous file reads
         run: node --test scripts/test_public_assets.mjs scripts/test_async_file_reads.mjs scripts/test_web_file_reads.mjs
-      - name: Build Web and standalone binaries
+      - name: Download Concord binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: concord-linux-*
+          path: dist
+          merge-multiple: true
+      - name: Build Web and package server and Concord binaries
         id: build
         env:
           FLCLASH_TAG: ${{ needs.check-upstream.outputs.target_tag }}
           EXPECTED_VERSION: ${{ needs.check-upstream.outputs.version }}
           BUILD_ARCHS: amd64 arm64
+          SKIP_CONCORD_BUILD: '1'
         run: |
+          chmod +x dist/concord-linux-amd64 dist/concord-linux-arm64
           ./build.sh
           VERSION="$(cat dist/VERSION)"
           test "$VERSION" = "$EXPECTED_VERSION"
@@ -155,7 +239,7 @@ jobs:
             type=sha,format=long
           labels: |
             org.opencontainers.image.version=${{ needs.build-binaries-and-web.outputs.version }}-beta.${{ github.run_number }}
-      - name: Publish the same tested standalone binaries as multi-arch images
+      - name: Publish the tested server and Concord binaries as multi-arch images
         uses: docker/build-push-action@v6
         with:
           context: .

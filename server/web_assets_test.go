@@ -1,4 +1,4 @@
-package core
+package server
 
 import (
 	"crypto/sha256"

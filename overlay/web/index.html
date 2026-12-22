@@ -4,7 +4,7 @@
   <base href="$FLUTTER_BASE_HREF">
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="FlClash-web - Multi-platform proxy client based on ClashMeta, compiled to native Flutter Web">
+  <meta name="description" content="FlClash-web - Multi-platform proxy client based on Concord, compiled to native Flutter Web">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
@@ -77,6 +77,16 @@
         return snapshot.text && performance.now() - snapshot.receivedAt > 5000
           ? (await readSnapshot()).text : snapshot.text;
       },
+      __stats: {
+        syncBinaryWriteCount: 0,
+        syncBinaryWriteMs: 0,
+        asyncBinaryWriteCount: 0,
+        asyncBinaryWriteMs: 0,
+        syncJsonRequestCount: 0,
+        syncJsonRequestMs: 0,
+        asyncJsonRequestCount: 0,
+        asyncJsonRequestMs: 0,
+      },
       bytesToBase64: function(bytes) {
         let binary = '';
         const len = bytes.byteLength;
@@ -96,6 +106,7 @@
         return bytes;
       },
       asyncJsonRequest: async function(method, url, jsonBody) {
+        const t0 = performance.now();
         try {
           const options = {
             method: method || 'GET',
@@ -106,18 +117,62 @@
           }
           const resp = await fetch(url, options);
           const text = await resp.text();
+          window.__flclashWeb.__stats.asyncJsonRequestCount++;
+          window.__flclashWeb.__stats.asyncJsonRequestMs += (performance.now() - t0);
           return JSON.stringify({
             status: resp.status,
             text: text || ''
           });
         } catch (e) {
+          window.__flclashWeb.__stats.asyncJsonRequestCount++;
+          window.__flclashWeb.__stats.asyncJsonRequestMs += (performance.now() - t0);
           return JSON.stringify({
             status: 500,
             error: String(e)
           });
         }
       },
+      asyncBinaryWrite: async function(url, bodyBytes) {
+        const t0 = performance.now();
+        try {
+          const payload = bodyBytes instanceof Uint8Array
+            ? bodyBytes
+            : window.__flclashWeb.base64ToBytes(bodyBytes || '');
+          const resp = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: payload,
+          });
+          const text = await resp.text();
+          window.__flclashWeb.__stats.asyncBinaryWriteCount++;
+          window.__flclashWeb.__stats.asyncBinaryWriteMs += (performance.now() - t0);
+          return JSON.stringify({
+            status: resp.status,
+            text: text || ''
+          });
+        } catch (e) {
+          window.__flclashWeb.__stats.asyncBinaryWriteCount++;
+          window.__flclashWeb.__stats.asyncBinaryWriteMs += (performance.now() - t0);
+          return JSON.stringify({
+            status: 500,
+            error: String(e)
+          });
+        }
+      },
+      asyncReadBytes: async function(vpath) {
+        try {
+          const resp = await fetch('/api/fs/read?path=' + encodeURIComponent(vpath));
+          if (!resp.ok) {
+            return null;
+          }
+          const buf = await resp.arrayBuffer();
+          return new Uint8Array(buf);
+        } catch (e) {
+          return null;
+        }
+      },
       syncJsonRequest: function(method, url, jsonBody) {
+        const t0 = performance.now();
         try {
           const xhr = new XMLHttpRequest();
           xhr.open(method, url, false);
@@ -127,29 +182,40 @@
           } else {
             xhr.send(null);
           }
+          window.__flclashWeb.__stats.syncJsonRequestCount++;
+          window.__flclashWeb.__stats.syncJsonRequestMs += (performance.now() - t0);
           return JSON.stringify({
             status: xhr.status,
             text: xhr.responseText || ''
           });
         } catch (e) {
+          window.__flclashWeb.__stats.syncJsonRequestCount++;
+          window.__flclashWeb.__stats.syncJsonRequestMs += (performance.now() - t0);
           return JSON.stringify({
             status: 500,
             error: String(e)
           });
         }
       },
-      syncBinaryWrite: function(url, base64Body) {
+      syncBinaryWrite: function(url, bodyData) {
+        const t0 = performance.now();
         try {
           const xhr = new XMLHttpRequest();
           xhr.open('POST', url, false);
           xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-          const bytes = window.__flclashWeb.base64ToBytes(base64Body || '');
+          const bytes = bodyData instanceof Uint8Array
+            ? bodyData
+            : window.__flclashWeb.base64ToBytes(bodyData || '');
           xhr.send(bytes);
+          window.__flclashWeb.__stats.syncBinaryWriteCount++;
+          window.__flclashWeb.__stats.syncBinaryWriteMs += (performance.now() - t0);
           return JSON.stringify({
             status: xhr.status,
             text: xhr.responseText || ''
           });
         } catch (e) {
+          window.__flclashWeb.__stats.syncBinaryWriteCount++;
+          window.__flclashWeb.__stats.syncBinaryWriteMs += (performance.now() - t0);
           return JSON.stringify({
             status: 500,
             error: String(e)
@@ -215,6 +281,15 @@
         const slice = ranged ? bytes.slice(start, end === null ? size : end) : bytes;
         return {bytes: slice, size, mtimeMs,
           complete: start === 0 && slice.length === size};
+      },
+      registerBeforeUnload: function(cb) {
+        if (typeof cb !== 'function') return;
+        window.addEventListener('pagehide', function() {
+          try { cb(); } catch (_) {}
+        });
+        window.addEventListener('beforeunload', function() {
+          try { cb(); } catch (_) {}
+        });
       },
       syncReadBase64: function(vpath) {
         try {
@@ -334,4 +409,3 @@
   <script src="flutter_bootstrap.js" defer></script>
 </body>
 </html>
-

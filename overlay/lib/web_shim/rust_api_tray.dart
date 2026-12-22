@@ -208,7 +208,7 @@ final class Tray {
   TrayCapabilities get capabilities => TrayCapabilities.none;
   bool get isVisible => false;
 
-  Future<void> show(TraySpec spec) async {}
+  Future<String?> show(TraySpec spec) async => null;
   Future<void> setTitle(String title) async {}
   Future<void> hide() async {}
   Future<void> openMenu() async {}

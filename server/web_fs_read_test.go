@@ -1,4 +1,4 @@
-package core
+package server
 
 import (
 	"bytes"
@@ -15,9 +15,7 @@ import (
 )
 
 func TestWebFsReadByteRanges(t *testing.T) {
-	previousDataDir := webDataDir
-	webDataDir = t.TempDir()
-	t.Cleanup(func() { webDataDir = previousDataDir })
+	webDataDir := t.TempDir()
 	data := bytes.Repeat([]byte{0, 1, 127, 128, 255}, 300)
 	filePath := filepath.Join(webDataDir, "rules.bin")
 	if err := os.WriteFile(filePath, data, 0o600); err != nil {
@@ -33,7 +31,7 @@ func TestWebFsReadByteRanges(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(webDataDir, "directory"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	handler := newWebServerHandler(nil, "local")
+	handler := newTestWebHandler(webDataDir, "local")
 	tests := []struct {
 		name, method, path, byteRange string
 		status                        int
@@ -120,18 +118,16 @@ func TestWebFsReadProbeDoesNotReadTheWholeFile(t *testing.T) {
 }
 
 func TestWebFsReadDoesNotEscapeVirtualDataRoot(t *testing.T) {
-	previousDataDir := webDataDir
 	base := t.TempDir()
-	webDataDir = filepath.Join(base, "data")
+	webDataDir := filepath.Join(base, "data")
 	if err := os.Mkdir(webDataDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { webDataDir = previousDataDir })
 	outside := filepath.Join(base, "private")
 	if err := os.WriteFile(outside, []byte("outside-root"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	handler := newWebServerHandler(nil, "local")
+	handler := newTestWebHandler(webDataDir, "local")
 	for _, path := range []string{"/data/../private", "/data/../../private", outside} {
 		request := httptest.NewRequest(http.MethodGet, "/api/fs/read?path="+url.QueryEscape(path), nil)
 		request.Header.Set("Range", "bytes=0-511")

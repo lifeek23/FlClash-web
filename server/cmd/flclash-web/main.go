@@ -1,7 +1,6 @@
 package main
 
 import (
-	"core"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -15,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+
+	server "flclash-web"
 )
 
 //go:embed all:web_dist
@@ -101,13 +102,12 @@ func seedGeoDataFiles(dataDir string, webFS fs.FS) {
 		if info, err := os.Stat(dst); err == nil && info.Size() > 0 {
 			continue
 		}
-		// 1. Check /usr/share/flclash/<name>
 		sysPath := filepath.Join("/usr/share/flclash", name)
 		if data, err := os.ReadFile(sysPath); err == nil && len(data) > 0 {
 			_ = os.WriteFile(dst, data, 0o644)
 			continue
 		}
-		// 2. Check embedded Flutter Web assets, including content-hashed names.
+		// Check embedded Flutter Web assets, including content-hashed names.
 		if data := readEmbeddedGeoData(webFS, name); len(data) > 0 {
 			_ = os.WriteFile(dst, data, 0o644)
 		}
@@ -118,11 +118,12 @@ func main() {
 	listenAddr := flag.String("listen", defaultListenAddr(), "HTTP/WebSocket listen address (env: FLCLASH_WEB_LISTEN)")
 	dataDir := flag.String("data-dir", defaultDataDir(), "Data directory for FlClash profiles, config, and SQLite DB (env: FLCLASH_DATA_DIR)")
 	webDir := flag.String("web-dir", os.Getenv("FLCLASH_WEB_DIR"), "Optional directory to serve Flutter Web static assets from instead of embedded assets")
+	concordBin := flag.String("concord-bin", os.Getenv("FLCLASH_CONCORD_BIN"), "Path to the Concord desktop binary (env: FLCLASH_CONCORD_BIN)")
 	showVersion := flag.Bool("version", false, "Print version information and exit")
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("FlClash-web v%s (Clash.Meta core + native Flutter Web UI)\n", Version)
+		fmt.Printf("FlClash-web v%s (Concord core + native Flutter Web UI)\n", Version)
 		return
 	}
 
@@ -135,22 +136,30 @@ func main() {
 
 	seedGeoDataFiles(*dataDir, subFS)
 
+	srv, err := server.NewWebServer(server.WebServerOptions{
+		ListenAddr: *listenAddr,
+		DataDir:    *dataDir,
+		WebDir:     *webDir,
+		ConcordBin: *concordBin,
+		EmbeddedFS: subFS,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[FlClash-web] Failed to initialize server: %v\n", err)
+		os.Exit(1)
+	}
+
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		<-sigCh
 		fmt.Println("\n[FlClash-web] Shutting down...")
+		srv.Close()
 		os.Exit(0)
 	}()
 
-	err = core.StartWebServer(core.WebServerOptions{
-		ListenAddr: *listenAddr,
-		DataDir:    *dataDir,
-		WebDir:     *webDir,
-		EmbeddedFS: subFS,
-	})
-	if err != nil {
+	if err := srv.ListenAndServe(); err != nil {
 		fmt.Fprintf(os.Stderr, "[FlClash-web] Server exited with error: %v\n", err)
+		srv.Close()
 		os.Exit(1)
 	}
 }

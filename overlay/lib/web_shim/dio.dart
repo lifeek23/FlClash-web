@@ -120,7 +120,10 @@ class Dio with pkg_dio.DioMixin implements pkg_dio.Dio {
         bytes: inlinedBytes,
       );
     } else if (inlinedBytes != null) {
-      WebFileSystem.instance.writeBytes(resolvedSavePath, inlinedBytes);
+      await WebFileSystem.instance.writeBytesAsync(
+        resolvedSavePath,
+        inlinedBytes,
+      );
     }
 
     onReceiveProgress?.call(savedSize, savedSize);

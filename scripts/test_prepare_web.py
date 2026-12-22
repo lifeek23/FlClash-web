@@ -40,6 +40,32 @@ class PatchBackupTests(unittest.TestCase):
             self.assertFalse(manifest.exists())
 
 
+class WebFocusTests(unittest.TestCase):
+    def test_silent_launch_cannot_disable_web_text_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = ['lib/application.dart', 'lib/bootstrap.dart', 'lib/common/window.dart']
+            for relative in paths:
+                result = subprocess.run(
+                    ['git', '-C', str(prepare_web.FLCLASH_DIR), 'show', f'HEAD:{relative}'],
+                    capture_output=True,
+                )
+                if result.returncode:
+                    self.skipTest('Initialize the FlClash submodule for the Web focus test')
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(result.stdout)
+            with patch.object(prepare_web, 'FLCLASH_DIR', root):
+                prepare_web.patch_web_focus({})
+            app, bootstrap, window = [(root / path).read_text() for path in paths]
+            self.assertNotIn('HiddenWindowFocusGuard(', app)
+            self.assertIn('return prismApp;', app)
+            self.assertNotIn('.silentLaunch', bootstrap)
+            self.assertIn('unawaited(window?.show());', bootstrap)
+            self.assertIn('final _shown = ValueNotifier(true);', window)
+            self.assertIn('Future<void> _hideWindow() async {}', window)
+
+
 class AsyncFileConsumerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -74,19 +100,7 @@ class AsyncFileConsumerTests(unittest.TestCase):
                 self.assertIn('if (!await file.exists())', task)
                 self.assertIn('return file.readAsString();', task)
                 self.assertNotIn('_readTextFile(', task)
-                spill = contents['lib/core/spill.dart']
-                self.assertIn('Future<Map<String, Object?>> _readSpilledResponse(', spill)
-                self.assertIn('.convert(await file.readAsBytes())', spill)
-                self.assertIn('return await file.readAsString();', spill)
-                self.assertEqual(spill.count('await file.delete();'), 2)
-                self.assertNotIn('readAsBytesSync()', spill)
-                self.assertNotIn('readAsStringSync()', spill)
-                self.assertNotIn('deleteSync()', spill)
                 self.assertIn('await mFile.readAsBytes()', contents['lib/views/profiles/profiles.dart'])
-                counts = contents['lib/views/dashboard/widgets/profile_detail.dart']
-                self.assertIn('Future<ConfigCounts?> _countConfigFile', counts)
-                self.assertIn('await file.length()', counts)
-                self.assertIn('loadYaml(await file.readAsString())', counts)
                 providers = contents['lib/views/proxies/providers.dart']
                 self.assertIn('WidgetsBinding.instance.addPostFrameCallback', providers)
                 self.assertIn('if (mounted)', providers)

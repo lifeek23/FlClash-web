@@ -137,11 +137,14 @@ class FileStat {
     required this.size,
   });
 
-  static Future<FileStat> stat(String path) async =>
-      _fromNode(await WebFileSystem.instance.statAsync(path));
+  static Future<FileStat> stat(String path) async {
+    final node = await WebFileSystem.instance.statAsync(path);
+    return _fromNode(node);
+  }
 
   static FileStat statSync(String path) {
-    return _fromNode(WebFileSystem.instance.stat(path));
+    final node = WebFileSystem.instance.stat(path);
+    return _fromNode(node);
   }
 
   static FileStat _fromNode(VfsNode? node) {
@@ -220,24 +223,23 @@ abstract class FileSystemEntity {
   Future<FileStat> stat() => FileStat.stat(path);
   FileStat statSync() => FileStat.statSync(path);
 
-  Future<FileSystemEntity> delete({bool recursive = false}) async =>
-      deleteSync(recursive: recursive);
+  Future<FileSystemEntity> delete({bool recursive = false}) async {
+    await WebFileSystem.instance.deleteAsync(path, recursive: recursive);
+    return this;
+  }
 
   FileSystemEntity deleteSync({bool recursive = false}) {
     WebFileSystem.instance.delete(path, recursive: recursive);
     return this;
   }
 
-  static Future<bool> isDirectory(String path) async =>
-      (await WebFileSystem.instance.statAsync(path))?.isDir == true;
+  static Future<bool> isDirectory(String path) =>
+      WebFileSystem.instance.isDirectoryAsync(path);
   static bool isDirectorySync(String path) =>
       WebFileSystem.instance.isDirectory(path);
 
-  static Future<bool> isFile(String path) async {
-    final node = await WebFileSystem.instance.statAsync(path);
-    return node != null && !node.isDir;
-  }
-
+  static Future<bool> isFile(String path) =>
+      WebFileSystem.instance.isFileAsync(path);
   static bool isFileSync(String path) => WebFileSystem.instance.isFile(path);
 
   static Future<bool> isLink(String path) async => false;
@@ -266,13 +268,17 @@ class File extends FileSystemEntity {
   File get absolute => File(WebFileSystem.instance.normalize(path));
 
   @override
-  Future<bool> exists() => FileSystemEntity.isFile(path);
+  Future<bool> exists() => WebFileSystem.instance.isFileAsync(path);
 
   @override
   bool existsSync() => WebFileSystem.instance.isFile(path);
 
-  Future<File> create({bool recursive = false, bool exclusive = false}) async =>
-      createSync(recursive: recursive, exclusive: exclusive);
+  Future<File> create({bool recursive = false, bool exclusive = false}) async {
+    if (!await exists()) {
+      await WebFileSystem.instance.writeBytesAsync(path, Uint8List(0));
+    }
+    return this;
+  }
 
   File createSync({bool recursive = false, bool exclusive = false}) {
     if (!existsSync()) {
@@ -282,7 +288,10 @@ class File extends FileSystemEntity {
   }
 
   @override
-  Future<File> rename(String newPath) async => renameSync(newPath);
+  Future<File> rename(String newPath) async {
+    await WebFileSystem.instance.renameAsync(path, newPath);
+    return File(newPath);
+  }
 
   @override
   File renameSync(String newPath) {
@@ -290,7 +299,10 @@ class File extends FileSystemEntity {
     return File(newPath);
   }
 
-  Future<File> copy(String newPath) async => copySync(newPath);
+  Future<File> copy(String newPath) async {
+    await WebFileSystem.instance.copyAsync(path, newPath);
+    return File(newPath);
+  }
 
   File copySync(String newPath) {
     WebFileSystem.instance.copy(path, newPath);
@@ -323,9 +335,10 @@ class File extends FileSystemEntity {
 
   Future<DateTime> lastModified() async {
     final node = await WebFileSystem.instance.statAsync(path);
-    return node == null
-        ? DateTime.now()
-        : DateTime.fromMillisecondsSinceEpoch(node.mtimeMs);
+    if (node == null) {
+      return DateTime.now();
+    }
+    return DateTime.fromMillisecondsSinceEpoch(node.mtimeMs);
   }
 
   DateTime lastModifiedSync() {
@@ -336,8 +349,12 @@ class File extends FileSystemEntity {
     return DateTime.fromMillisecondsSinceEpoch(node.mtimeMs);
   }
 
-  Future<dynamic> setLastModified(DateTime time) async =>
-      setLastModifiedSync(time);
+  Future<dynamic> setLastModified(DateTime time) async {
+    final node = await WebFileSystem.instance.statAsync(path);
+    if (node != null) {
+      node.mtimeMs = time.millisecondsSinceEpoch;
+    }
+  }
 
   void setLastModifiedSync(DateTime time) {
     final node = WebFileSystem.instance.stat(path);
@@ -350,11 +367,7 @@ class File extends FileSystemEntity {
     try {
       return await WebFileSystem.instance.readBytesAsync(path);
     } catch (e) {
-      throw FileSystemException(
-        'Cannot read file',
-        path,
-        OSError(e.toString()),
-      );
+      throw PathNotFoundException(path, OSError(e.toString(), 2));
     }
   }
 
@@ -366,16 +379,20 @@ class File extends FileSystemEntity {
     }
   }
 
-  Future<String> readAsString({Encoding encoding = utf8}) async =>
-      encoding.decode(await readAsBytes());
+  Future<String> readAsString({Encoding encoding = utf8}) async {
+    final bytes = await readAsBytes();
+    return encoding.decode(bytes);
+  }
 
   String readAsStringSync({Encoding encoding = utf8}) {
     final bytes = readAsBytesSync();
     return encoding.decode(bytes);
   }
 
-  Future<List<String>> readAsLines({Encoding encoding = utf8}) async =>
-      const LineSplitter().convert(await readAsString(encoding: encoding));
+  Future<List<String>> readAsLines({Encoding encoding = utf8}) async {
+    final content = await readAsString(encoding: encoding);
+    return const LineSplitter().convert(content);
+  }
 
   List<String> readAsLinesSync({Encoding encoding = utf8}) {
     final content = readAsStringSync(encoding: encoding);
@@ -387,7 +404,11 @@ class File extends FileSystemEntity {
     FileMode mode = FileMode.write,
     bool flush = false,
   }) async {
-    writeAsBytesSync(bytes, mode: mode, flush: flush);
+    await WebFileSystem.instance.writeBytesAsync(
+      path,
+      bytes,
+      append: mode.isAppend,
+    );
     return this;
   }
 
@@ -405,8 +426,8 @@ class File extends FileSystemEntity {
     Encoding encoding = utf8,
     bool flush = false,
   }) async {
-    writeAsStringSync(contents, mode: mode, encoding: encoding, flush: flush);
-    return this;
+    final bytes = encoding.encode(contents);
+    return writeAsBytes(bytes, mode: mode, flush: flush);
   }
 
   void writeAsStringSync(
@@ -471,21 +492,28 @@ class Directory extends FileSystemEntity {
   Directory get absolute => Directory(WebFileSystem.instance.normalize(path));
 
   @override
-  Future<bool> exists() => FileSystemEntity.isDirectory(path);
+  Future<bool> exists() => WebFileSystem.instance.isDirectoryAsync(path);
 
   @override
   bool existsSync() => WebFileSystem.instance.isDirectory(path);
 
-  Future<Directory> create({bool recursive = false}) async =>
-      createSync(recursive: recursive);
+  Future<Directory> create({bool recursive = false}) async {
+    await WebFileSystem.instance.mkdirAsync(path, recursive: recursive);
+    return this;
+  }
 
   Directory createSync({bool recursive = false}) {
     WebFileSystem.instance.mkdir(path, recursive: recursive);
     return this;
   }
 
-  Future<Directory> createTemp([String? prefix]) async =>
-      createTempSync(prefix);
+  Future<Directory> createTemp([String? prefix]) async {
+    final name =
+        '${prefix ?? 'tmp_'}${DateTime.now().microsecondsSinceEpoch}';
+    final dir = Directory(p.posix.join(path, name));
+    await dir.create(recursive: true);
+    return dir;
+  }
 
   Directory createTempSync([String? prefix]) {
     final name = '${prefix ?? 'tmp_'}${DateTime.now().microsecondsSinceEpoch}';
@@ -495,7 +523,10 @@ class Directory extends FileSystemEntity {
   }
 
   @override
-  Future<Directory> rename(String newPath) async => renameSync(newPath);
+  Future<Directory> rename(String newPath) async {
+    await WebFileSystem.instance.renameAsync(path, newPath);
+    return Directory(newPath);
+  }
 
   @override
   Directory renameSync(String newPath) {
@@ -653,14 +684,19 @@ class _WebRandomAccessFile implements RandomAccessFile {
   String get path => _file.path;
 
   @override
-  Future<void> close() async => closeSync();
+  Future<void> close() async {
+    await flush();
+  }
 
   @override
   void closeSync() => flushSync();
 
   @override
   Future<RandomAccessFile> flush() async {
-    flushSync();
+    if (_dirty) {
+      await _file.writeAsBytes(Uint8List.fromList(_buffer));
+      _dirty = false;
+    }
     return this;
   }
 
@@ -964,7 +1000,7 @@ class _WebFileIOSink extends _MemoryIOSink {
   Future<dynamic> flush() async {
     final bytes = _builder.takeBytes();
     if (bytes.isNotEmpty) {
-      _file.writeAsBytesSync(bytes, mode: _mode);
+      await _file.writeAsBytes(bytes, mode: _mode);
     }
   }
 
@@ -1052,6 +1088,24 @@ class ProcessResult {
   ProcessResult(this.pid, this.exitCode, this.stdout, this.stderr);
 }
 
+class _ProcessStdinSink extends _MemoryIOSink {
+  final void Function(String data) _onClosed;
+  bool _notified = false;
+
+  _ProcessStdinSink(this._onClosed);
+
+  @override
+  Future<dynamic> close() async {
+    if (!_notified) {
+      _notified = true;
+      final bytes = _builder.takeBytes();
+      final text = utf8.decode(bytes, allowMalformed: true).trim();
+      _onClosed(text);
+    }
+    return super.close();
+  }
+}
+
 class Process {
   static int _nextPid = 1000;
 
@@ -1062,9 +1116,20 @@ class Process {
       StreamController<List<int>>.broadcast();
   final StreamController<List<int>> _stderrController =
       StreamController<List<int>>.broadcast();
-  final IOSink stdin = IOSink();
+  late final IOSink stdin;
+  bool _startedNotified = false;
 
-  Process._(this.pid, this._address);
+  Process._(this.pid, this._address) {
+    stdin = _ProcessStdinSink(_notifyStarted);
+  }
+
+  void _notifyStarted(String sessionId) {
+    if (_startedNotified) return;
+    _startedNotified = true;
+    scheduleMicrotask(() {
+      WebCoreBridge.instance.notifyProcessStarted(_address, pid, sessionId);
+    });
+  }
 
   Stream<List<int>> get stdout => _stdoutController.stream;
   Stream<List<int>> get stderr => _stderrController.stream;
@@ -1091,11 +1156,7 @@ class Process {
   }) async {
     final childPid = ++_nextPid;
     final address = arguments.isNotEmpty ? arguments.first : '';
-    final proc = Process._(childPid, address);
-    scheduleMicrotask(() {
-      WebCoreBridge.instance.notifyProcessStarted(address, childPid);
-    });
-    return proc;
+    return Process._(childPid, address);
   }
 
   static Future<ProcessResult> run(
@@ -1277,7 +1338,7 @@ class NetworkInterface {
     bool includeLinkLocal = false,
     InternetAddressType type = InternetAddressType.any,
   }) async {
-    WebFileSystem.instance.refreshNetworkInterfaces();
+    await WebFileSystem.instance.refreshNetworkInterfacesAsync();
     final serverIfaces = WebFileSystem.instance.networkInterfaces;
     final result = <NetworkInterface>[];
     var idx = 1;
@@ -1990,7 +2051,129 @@ class RawZLibFilter {
   }
 }
 
+class TransferableTypedData {
+  Uint8List? _bytes;
+
+  TransferableTypedData._(this._bytes);
+
+  factory TransferableTypedData.fromList(List<TypedData> list) {
+    final builder = BytesBuilder(copy: false);
+    for (final chunk in list) {
+      builder.add(
+        chunk.buffer.asUint8List(chunk.offsetInBytes, chunk.lengthInBytes),
+      );
+    }
+    return TransferableTypedData._(builder.takeBytes());
+  }
+
+  ByteBuffer materialize() {
+    final bytes = _bytes;
+    if (bytes == null) {
+      throw ArgumentError('TransferableTypedData has already been materialized');
+    }
+    _bytes = null;
+    return bytes.buffer;
+  }
+}
+
+class SendPort {
+  final ReceivePort _target;
+
+  SendPort._(this._target);
+
+  int get nativePort => 0;
+
+  void send(Object? message) {
+    _target._enqueue(message);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || (other is SendPort && identical(_target, other._target));
+
+  @override
+  int get hashCode => identityHashCode(_target);
+}
+
+class ReceivePort extends Stream<dynamic> {
+  final StreamController<dynamic> _controller = StreamController<dynamic>();
+  late final SendPort _sendPort = SendPort._(this);
+  bool _closed = false;
+
+  ReceivePort([String debugName = '']);
+
+  SendPort get sendPort => _sendPort;
+
+  void _enqueue(Object? message) {
+    if (_closed || _controller.isClosed) return;
+    scheduleMicrotask(() {
+      if (!_closed && !_controller.isClosed) {
+        _controller.add(message);
+      }
+    });
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    unawaited(_controller.close());
+  }
+
+  @override
+  StreamSubscription<dynamic> listen(
+    void Function(dynamic message)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    return _controller.stream.listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    );
+  }
+}
+
 class Isolate {
+  static const int immediate = 0;
+  static const int beforeNextEvent = 1;
+
+  final String? debugName;
+  bool _killed = false;
+
+  Isolate._({this.debugName});
+
+  void kill({int priority = beforeNextEvent}) {
+    _killed = true;
+  }
+
+  static Future<Isolate> spawn<T>(
+    void Function(T message) entryPoint,
+    T message, {
+    bool paused = false,
+    bool errorsAreFatal = true,
+    SendPort? onExit,
+    SendPort? onError,
+    String? debugName,
+  }) async {
+    final isolate = Isolate._(debugName: debugName);
+    scheduleMicrotask(() {
+      if (isolate._killed) return;
+      runZonedGuarded(
+        () {
+          entryPoint(message);
+        },
+        (error, stack) {
+          if (onError != null && !isolate._killed) {
+            onError.send(<Object?>[error.toString(), stack.toString()]);
+          }
+        },
+      );
+    });
+    return isolate;
+  }
+
   static Future<R> run<R>(
     FutureOr<R> Function() computation, {
     String? debugName,
