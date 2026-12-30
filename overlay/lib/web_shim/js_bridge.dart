@@ -41,6 +41,9 @@ external JSString _jsSyncBinaryWrite(
 @JS('window.__flclashWeb.registerBeforeUnload')
 external void _jsRegisterBeforeUnload(JSFunction callback);
 
+@JS('window.__flclashWeb.registerReconnectTriggers')
+external void _jsRegisterReconnectTriggers(JSFunction callback);
+
 @JS('window.__flclashWeb.asyncReadFile')
 external JSPromise<_JsFileReadResult> _jsAsyncReadFile(
   JSString vpath,
@@ -131,6 +134,12 @@ class JsBridge {
   static void registerBeforeUnload(void Function() callback) {
     try {
       _jsRegisterBeforeUnload(callback.toJS);
+    } catch (_) {}
+  }
+
+  static void registerReconnectTriggers(void Function() callback) {
+    try {
+      _jsRegisterReconnectTriggers(callback.toJS);
     } catch (_) {}
   }
 

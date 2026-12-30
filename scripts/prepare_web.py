@@ -497,10 +497,11 @@ def _apply_patches(backups, created_files):
             save_original(backups, main_path)
             main_path.write_text(content.replace(target, "", 1), encoding="utf-8")
 
-    # 4. Patch serviceStartTime() in lib/providers/actions/setup.dart so reconnecting browsers resume server state
+    # 4. Patch restoreService() / serviceStartTime() / _confirm() in lib/providers/actions/setup.dart so reconnecting browsers resume server state & run clock
     setup_action_path = FLCLASH_DIR / "lib" / "providers" / "actions" / "setup.dart"
     if setup_action_path.exists():
         content = setup_action_path.read_text(encoding="utf-8")
+        modified = content
         target_v096 = "Future<int?> restoreService(bool autoRun) => Future.value(autoRun ? 0 : null);"
         replacement_v096 = (
             "Future<int?> restoreService(bool autoRun) async {\n"
@@ -519,12 +520,40 @@ def _apply_patches(backups, created_files):
             "    return service?.getRunTime();\n"
             "  }"
         )
-        if target_v096 in content:
+        if target_v096 in modified:
+            modified = modified.replace(target_v096, replacement_v096, 1)
+            print("[prepare_web] Patched restoreService() in setup.dart")
+        elif target_v095 in modified:
+            modified = modified.replace(target_v095, replacement_v095, 1)
+            print("[prepare_web] Patched serviceStartTime() in setup.dart")
+
+        target_confirm = "      _confirm(listen ? clock.now() : null, show: wanted());"
+        replacement_confirm = (
+            "      final start = listen\n"
+            "          ? (preload &&\n"
+            "                    WebFileSystem.instance.isCoreListening &&\n"
+            "                    WebFileSystem.instance.coreStartTimeMs > 0\n"
+            "                ? DateTime.fromMillisecondsSinceEpoch(\n"
+            "                    WebFileSystem.instance.coreStartTimeMs,\n"
+            "                  )\n"
+            "                : (_confirmedStart ?? clock.now()))\n"
+            "          : null;\n"
+            "      if (!listen) {\n"
+            "        WebFileSystem.instance.isCoreListening = false;\n"
+            "        WebFileSystem.instance.coreStartTimeMs = 0;\n"
+            "      } else if (start != null) {\n"
+            "        WebFileSystem.instance.isCoreListening = true;\n"
+            "        WebFileSystem.instance.coreStartTimeMs = start.millisecondsSinceEpoch;\n"
+            "      }\n"
+            "      _confirm(start, show: wanted());"
+        )
+        if target_confirm in modified:
+            modified = modified.replace(target_confirm, replacement_confirm, 1)
+            print("[prepare_web] Patched _listen() run clock preservation in setup.dart")
+
+        if modified != content:
             save_original(backups, setup_action_path)
-            setup_action_path.write_text(content.replace(target_v096, replacement_v096, 1), encoding="utf-8")
-        elif target_v095 in content:
-            save_original(backups, setup_action_path)
-            setup_action_path.write_text(content.replace(target_v095, replacement_v095, 1), encoding="utf-8")
+            setup_action_path.write_text(modified, encoding="utf-8")
 
     # 4b. Patch FileImage(File(path)) in lib/plugins/app.dart & app_icon.dart and pushClipRSuperellipse in lib/ui/liquid_glass.dart
     for plugin_rel in ("app.dart", "app_icon.dart"):
@@ -1167,6 +1196,222 @@ def _apply_patches(backups, created_files):
             privilege_path.write_text(modified, encoding="utf-8")
 
     patch_web_focus(backups)
+
+    # 4m. Wire focus/visibility auto-reconnect hook in lib/manager/core_manager.dart
+    core_manager_path = FLCLASH_DIR / "lib" / "manager" / "core_manager.dart"
+    if core_manager_path.exists():
+        content = core_manager_path.read_text(encoding="utf-8")
+        modified = content
+        if "import 'package:prism_ui/banner.dart';" in modified and "web_core_bridge.dart" not in modified:
+            modified = modified.replace(
+                "import 'package:prism_ui/banner.dart';",
+                "import 'package:prism_ui/banner.dart';\nimport 'package:fl_clash/web_shim/web_core_bridge.dart';",
+                1,
+            )
+        target_crash_listen = "    _crashes = _core.crashes.listen(_onCrash);"
+        replacement_crash_listen = (
+            "    _crashes = _core.crashes.listen(_onCrash);\n"
+            "    WebCoreBridge.instance.setReconnectHandler(\n"
+            "      isDisconnected: () => ref.read(coreStatusProvider) == CoreStatus.disconnected,\n"
+            "      reconnect: () => ref.read(coreActionProvider.notifier).restartCore(),\n"
+            "    );"
+        )
+        if target_crash_listen in modified:
+            modified = modified.replace(target_crash_listen, replacement_crash_listen, 1)
+
+        target_visible = (
+            "    ref.listenManual(appVisibleProvider, (_, visible) {\n"
+            "      _setAway(!visible);\n"
+            "      if (visible && _usageOn) {\n"
+            "        _collectUsage();\n"
+            "      }\n"
+            "      _syncUsage();\n"
+            "    }, fireImmediately: true);"
+        )
+        replacement_visible = (
+            "    ref.listenManual(appVisibleProvider, (_, visible) {\n"
+            "      _setAway(!visible);\n"
+            "      if (visible) {\n"
+            "        unawaited(WebCoreBridge.instance.triggerReconnect(fromUserFocus: true));\n"
+            "      }\n"
+            "      if (visible && _usageOn) {\n"
+            "        _collectUsage();\n"
+            "      }\n"
+            "      _syncUsage();\n"
+            "    }, fireImmediately: true);"
+        )
+        if target_visible in modified:
+            modified = modified.replace(target_visible, replacement_visible, 1)
+
+        target_connected = (
+            "      if (next == CoreStatus.connected && prev != CoreStatus.connected) {\n"
+            "        _openFeeds();"
+        )
+        replacement_connected = (
+            "      if (next == CoreStatus.connected && prev != CoreStatus.connected) {\n"
+            "        WebCoreBridge.instance.onCoreConnected();\n"
+            "        _openFeeds();"
+        )
+        if target_connected in modified:
+            modified = modified.replace(target_connected, replacement_connected, 1)
+
+        target_dispose = "    unawaited(_crashes?.cancel());"
+        replacement_dispose = (
+            "    WebCoreBridge.instance.clearReconnectHandler();\n"
+            "    unawaited(_crashes?.cancel());"
+        )
+        if target_dispose in modified:
+            modified = modified.replace(target_dispose, replacement_dispose, 1)
+
+        target_on_crash = (
+            "    ref.read(setupActionProvider.notifier).onCoreLost();\n"
+            "    if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {"
+        )
+        replacement_on_crash = (
+            "    ref.read(setupActionProvider.notifier).onCoreLost();\n"
+            "    WebCoreBridge.instance.onCoreDisconnected(\n"
+            "      isVisible: ref.read(appVisibleProvider),\n"
+            "    );\n"
+            "    if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {"
+        )
+        if target_on_crash in modified:
+            modified = modified.replace(target_on_crash, replacement_on_crash, 1)
+
+        if modified != content:
+            save_original(backups, core_manager_path)
+            core_manager_path.write_text(modified, encoding="utf-8")
+            print("[prepare_web] Patched focus/visibility auto-reconnect hooks in core_manager.dart")
+
+    # 4n. Point Web update checks to libzonda/FlClash-web via redirect-first lookup (avoid GitHub API 403 & SHA256SUMS error on Pre channel)
+    web_update_repo = "libzonda/FlClash-web"
+    request_path = FLCLASH_DIR / "lib" / "common" / "request.dart"
+    if request_path.exists():
+        content = request_path.read_text(encoding="utf-8")
+        modified = content
+        target_check = (
+            "  /// Null when this build is current; throws when GitHub cannot be asked.\n"
+            "  Future<Map<String, dynamic>?> checkForUpdate(\n"
+            "    UpdateChannel channel, {\n"
+            "    required String installedVersion,\n"
+            "  }) async {\n"
+            "    final release = await newestRelease(channel);\n"
+            "    final remote = ReleaseVersion.tryParse(release['tag_name'] as String);\n"
+            "    final installed = installedReleaseVersion(installedVersion);\n"
+            "    return remote != null && remote > installed ? release : null;\n"
+            "  }"
+        )
+        replacement_check = (
+            "  /// Null when this build is current; throws when GitHub cannot be asked.\n"
+            "  Future<Map<String, dynamic>?> checkForUpdate(\n"
+            "    UpdateChannel channel, {\n"
+            "    required String installedVersion,\n"
+            "  }) async {\n"
+            "    final release = await newestRelease(channel);\n"
+            "    final tag = release['tag_name'] as String?;\n"
+            "    if (tag == null || tag.isEmpty) return null;\n"
+            "    final remote = ReleaseVersion.tryParse(tag);\n"
+            "    final installed = installedReleaseVersion(installedVersion);\n"
+            "    if (remote == null || !(remote > installed)) return null;\n"
+            "    if (release['body'] == null) {\n"
+            "      try {\n"
+            "        final detail = await dio.get<Map<String, dynamic>>(\n"
+            f"          'https://api.github.com/repos/{web_update_repo}/releases/tags/$tag',\n"
+            "          options: Options(responseType: ResponseType.json),\n"
+            "        );\n"
+            "        if (detail.data != null) return detail.data;\n"
+            "      } catch (_) {}\n"
+            "    }\n"
+            "    return release;\n"
+            "  }"
+        )
+        target_newest = (
+            "  Future<Map<String, dynamic>> newestRelease(UpdateChannel channel) {\n"
+            "    return switch (channel) {\n"
+            "      UpdateChannel.stable => latestRelease(),\n"
+            "      UpdateChannel.pre => newestOfAllReleases(),\n"
+            "    };\n"
+            "  }"
+        )
+        replacement_newest = (
+            "  Future<Map<String, dynamic>> newestRelease(UpdateChannel channel) {\n"
+            "    return latestRelease();\n"
+            "  }"
+        )
+        target_latest = (
+            "  /// The release page redirect still answers once the hourly API quota is spent.\n"
+            "  Future<Map<String, dynamic>> latestRelease() async {\n"
+            "    try {\n"
+            "      final response = await dio.get<Map<String, dynamic>>(\n"
+            "        'https://api.github.com/repos/$repository/releases/latest',\n"
+            "        options: Options(responseType: ResponseType.json),\n"
+            "      );\n"
+            "      return response.data!;\n"
+            "    } on DioException catch (error) {\n"
+            "      commonPrint.log(\n"
+            "        'latest release API failed: ${compactError(error)}',\n"
+            "        logLevel: LogLevel.warning,\n"
+            "      );\n"
+            "    }\n"
+            "    final response = await dio.get<void>(\n"
+            "      'https://github.com/$repository/releases/latest',\n"
+            "      options: Options(\n"
+            "        followRedirects: false,\n"
+            "        validateStatus: (status) => status != null && status < 400,\n"
+            "      ),\n"
+            "    );\n"
+            "    final location = response.headers.firstValue(HttpHeaders.locationHeader);\n"
+            "    final segments = Uri.tryParse(location ?? '')?.pathSegments ?? const [];\n"
+            "    final tagIndex = segments.indexOf('tag') + 1;\n"
+            "    if (tagIndex == 0 || tagIndex >= segments.length) {\n"
+            "      throw FormatException('No release tag in the redirect', location);\n"
+            "    }\n"
+            "    return {'tag_name': segments[tagIndex]};\n"
+            "  }"
+        )
+        replacement_latest = (
+            "  /// Prefer the release page redirect to avoid GitHub API hourly rate limits (HTTP 403).\n"
+            "  Future<Map<String, dynamic>> latestRelease() async {\n"
+            "    try {\n"
+            "      final response = await dio.get<void>(\n"
+            f"        'https://github.com/{web_update_repo}/releases/latest',\n"
+            "        options: Options(\n"
+            "          followRedirects: false,\n"
+            "          validateStatus: (status) => status != null && status < 400,\n"
+            "        ),\n"
+            "      );\n"
+            "      final location = response.headers.firstValue(HttpHeaders.locationHeader);\n"
+            "      final segments = Uri.tryParse(location ?? '')?.pathSegments ?? const [];\n"
+            "      final tagIndex = segments.indexOf('tag') + 1;\n"
+            "      if (tagIndex > 0 && tagIndex < segments.length) {\n"
+            "        return {'tag_name': segments[tagIndex]};\n"
+            "      }\n"
+            "    } on DioException catch (_) {}\n"
+            "    final response = await dio.get<Map<String, dynamic>>(\n"
+            f"      'https://api.github.com/repos/{web_update_repo}/releases/latest',\n"
+            "      options: Options(responseType: ResponseType.json),\n"
+            "    );\n"
+            "    return response.data!;\n"
+            "  }"
+        )
+        if target_check in modified and target_newest in modified and target_latest in modified:
+            modified = modified.replace(target_check, replacement_check, 1)
+            modified = modified.replace(target_newest, replacement_newest, 1)
+            modified = modified.replace(target_latest, replacement_latest, 1)
+            save_original(backups, request_path)
+            request_path.write_text(modified, encoding="utf-8")
+            print("[prepare_web] Patched update check in request.dart -> libzonda/FlClash-web")
+        else:
+            print("[prepare_web] WARNING: update check patch target not matched in request.dart")
+
+    app_update_path = FLCLASH_DIR / "lib" / "common" / "app_update.dart"
+    if app_update_path.exists():
+        content = app_update_path.read_text(encoding="utf-8")
+        target_open = "Uri.https('github.com', '/$repository/releases/tag/$tag'),"
+        replacement_open = f"Uri.https('github.com', '/{web_update_repo}/releases/tag/$tag'),"
+        if target_open in content:
+            save_original(backups, app_update_path)
+            app_update_path.write_text(content.replace(target_open, replacement_open, 1), encoding="utf-8")
+            print("[prepare_web] Patched openReleasePage() in app_update.dart -> libzonda/FlClash-web")
 
     # 5. Rewrite imports in FlClash/lib/**/*.dart (excluding lib/web_shim/**)
     patched_count = 0

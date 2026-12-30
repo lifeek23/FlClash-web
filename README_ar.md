@@ -44,21 +44,13 @@
 
 ## سجل التغييرات
 
+- **2026-12-27 (`v0.9.7`)**
+  - تحسين استقرار وتجربة واجهة الويب دون تعديل الميزات: إضافة نبضات Ping/Pong من جهة الخادم لـ WebSocket (كل 25 ثانية) مع إعادة الاتصال التلقائي عند استعادة التركيز أو الرؤية أو الشبكة؛ الحفاظ على وقت بدء النواة الفعلي عبر تحديثات الصفحة؛ توجيه فحص التحديثات إلى `libzonda/FlClash-web` عبر إعادة التوجيه أولاً لتجنب حد GitHub API (`403`) وأخطاء `SHA256SUMS` في قناة Pre ([#7](https://github.com/libzonda/FlClash-web/issues/7)، [`77e85f7`](https://github.com/libzonda/FlClash-web/commit/77e85f7)).
 - **2026-12-21 (`v0.9.7`)**
   - المزامنة مع إصدار FlClash الأصلي `v0.9.7` (مع تحديث نواة **Concord** بلغة Rust)، وتكييف مسار البناء وطبقة التوافق للويب مع إعادة تسمية `plugins/native` و`ffi_channel` وFlutter `3.50.3` ([`761f098`](https://github.com/libzonda/FlClash-web/commit/761f098)).
   - إصلاح عدم تشغيل النواة تلقائياً بعد إعادة تشغيل الحاوية/الخادم عند تفعيل التشغيل التلقائي دون فتح واجهة الويب، عبر إعادة تشغيل الحالة المحفوظة لـ Concord (`accepted.json` أو `config.yaml` القديم) عند بدء الخادم ([#9](https://github.com/libzonda/FlClash-web/issues/9)، [`bd20692`](https://github.com/libzonda/FlClash-web/commit/bd20692)).
-- **2026-12-16 (`v0.9.6`)**
-  - المزامنة مع إصدار FlClash الأصلي `v0.9.6` والانتقال من نواة Clash.Meta القديمة إلى نواة **Concord** الجديدة المكتوبة بلغة Rust ([`fc15949`](https://github.com/libzonda/FlClash-web/commit/fc15949)).
-  - إصلاح تجمد واجهة الويب لعدة ثوانٍ عند تحديث الاشتراكات عبر استبدال طلبات XHR المتزامنة (`syncBinaryWrite` / `syncJsonRequest`) بطلبات `fetch` غير حاصرة + `Uint8Array` خام، والنسخ على الخادم `/api/fs/copy`، وحفظ SQLite المؤجل ([#6](https://github.com/libzonda/FlClash-web/issues/6)، [`b3b6d5b`](https://github.com/libzonda/FlClash-web/commit/b3b6d5b)).
-  - تلميح: تغير لون السمة الافتراضي إلى البرتقالي في `v0.9.6`؛ يمكنك تخصيصه من **Tools** -> **Theme**.
-- **2026-12-11 (`v0.9.5`)**
-  - إصلاح تجاوز متغيرات بيئة Docker (`FLCLASH_WEB_LISTEN` و `FLCLASH_DATA_DIR`) بواسطة معاملات `CMD` الثابتة ([#5](https://github.com/libzonda/FlClash-web/issues/5)، [`b4cdfb3`](https://github.com/libzonda/FlClash-web/commit/b4cdfb3)).
-- **2026-12-09 (`v0.9.5`)**
-  - إصلاح فقدان التركيز في حقول إدخال النص بواجهة الويب الناتج عن `HiddenWindowFocusGuard` ([#3](https://github.com/libzonda/FlClash-web/issues/3)، [`13acab4`](https://github.com/libzonda/FlClash-web/commit/13acab4)).
-- **2026-11-25 (`v0.9.4`)**
-  - إصلاح أولوية عرض عنوان IP الداخلي في وضع TUN / Fake-IP وتحديث واجهات الشبكة عند تغيير الإعدادات ([`5707228`](https://github.com/libzonda/FlClash-web/commit/5707228)).
-- **2026-11-22 (`v0.9.4`)**
-  - إصلاح فشل تشغيل `v0.9.4` على الويب بسبب الاستدعاءات الأصلية لـ `flutter_rust_bridge` ([#2](https://github.com/libzonda/FlClash-web/issues/2)، [`d98f25a`](https://github.com/libzonda/FlClash-web/commit/d98f25a)).
+
+[عرض سجل التغييرات الكامل](CHANGELOG.md)
 
 ---
 

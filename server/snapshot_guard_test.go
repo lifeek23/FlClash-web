@@ -129,3 +129,28 @@ func TestNewEditorTakesOverBeforeBackgroundFlush(t *testing.T) {
 		t.Fatal("read-only probe invalidated active editor")
 	}
 }
+
+func TestLateSubscriptionDownloadCannotReplaceNewProfile(t *testing.T) {
+	dir := t.TempDir()
+	s := newTestWebHandler(dir, "local")
+	old := openPage(s)
+	fresh := openPage(s)
+	const path = "/data/profiles/1.yaml"
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if pageRequest(s, fresh, "write?path="+path, "new").Code != 200 {
+			t.Error("new profile save failed")
+		}
+		_, _ = w.Write([]byte("old"))
+	}))
+	defer remote.Close()
+	req := httptest.NewRequest("POST", "/api/http-proxy", strings.NewReader(`{"url":"`+remote.URL+`","savePath":"`+path+`"}`))
+	req.Header.Set(snapshotHeader, old)
+	res := httptest.NewRecorder()
+	s.ServeHTTP(res, req)
+	if res.Code != 409 {
+		t.Fatalf("late download: %d %s", res.Code, res.Body.String())
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "profiles", "1.yaml")); err != nil || string(b) != "new" {
+		t.Fatal("new profile lost")
+	}
+}

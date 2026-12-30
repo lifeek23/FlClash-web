@@ -134,6 +134,26 @@ class WebFileSystem {
     } catch (_) {}
   }
 
+  Future<bool> refreshCoreStateAsync() async {
+    ensureInitialized();
+    try {
+      final res = await JsBridge.asyncJsonRequest('GET', '/api/fs/interfaces');
+      if (res['networkInterfaces'] is! List) {
+        return false;
+      }
+      if (res.containsKey('isListening')) {
+        isCoreListening = res['isListening'] == true;
+      }
+      if (res.containsKey('startTimeMs')) {
+        coreStartTimeMs = (res['startTimeMs'] as num?)?.toInt() ?? 0;
+      }
+      _applyNetworkInterfacesResponse(res);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> refreshNetworkInterfacesAsync() async {
     await initialize();
     try {

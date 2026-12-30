@@ -38,8 +38,10 @@ test('snapshot revision travels with sync, async and core writes but not unrelat
   await api.asyncJsonRequest('POST', '/api/fs/delete?path=/data/profiles/1.yaml');
   assert.equal(requests.length, 4);
   for (const r of requests) assert.equal(r.headers['X-FlClash-Snapshot'], 'ticket');
-  await api.asyncJsonRequest('POST', '/api/http-proxy', '{}');
+  await api.asyncJsonRequest('POST', '/api/http-proxy', '{"savePath":"/data/profiles/1.yaml"}');
+  assert.equal(requests.at(-1).headers['X-FlClash-Snapshot'], 'ticket');
+  await api.asyncJsonRequest('GET', '/api/fs/interfaces', '{}');
   assert.equal(requests.at(-1).headers['X-FlClash-Snapshot'], undefined);
-  assert.equal(new window.WebSocket('ws://localhost/ws/core').url, 'ws://localhost/ws/core?snapshot=ticket');
+  assert.equal(new api.CoreSocket('ws://localhost/ws/core').url, 'ws://localhost/ws/core?snapshot=ticket');
   assert.equal(new window.WebSocket('ws://localhost/other').url, 'ws://localhost/other');
 });

@@ -2,14 +2,24 @@ package server
 
 import (
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/gobwas/ws"
+	"github.com/gobwas/ws/wsutil"
 )
 
 func newTestWebHandler(dataDir, resourceMode string) http.Handler {
@@ -217,5 +227,237 @@ func TestPrioritizeRequestLanInterface(t *testing.T) {
 				t.Fatalf("input slice mutated: got %+v, want %+v", tc.ifaces, orig)
 			}
 		})
+	}
+}
+
+func newTestWebServerForWS(t *testing.T, pingInterval, readTimeout time.Duration) (*WebServer, *httptest.Server, net.Conn) {
+	t.Helper()
+	bridgeConn, coreConn := net.Pipe()
+	bridge := NewConcordBridgeWithConn(bridgeConn, t.TempDir())
+	s := &WebServer{
+		dataDir:                t.TempDir(),
+		bridge:                 bridge,
+		mux:                    http.NewServeMux(),
+		wsPingIntervalOverride: pingInterval,
+		wsReadTimeoutOverride:  readTimeout,
+	}
+	s.registerRoutes("local")
+	ts := httptest.NewServer(s.mux)
+	t.Cleanup(func() {
+		ts.Close()
+		bridge.Close()
+		_ = coreConn.Close()
+	})
+	return s, ts, coreConn
+}
+
+func wsURLFromHTTP(httpURL, path string) string {
+	return "ws" + strings.TrimPrefix(httpURL, "http") + path
+}
+
+func TestWebSocketKeepalivePingPongKeepsIdleConnectionAlive(t *testing.T) {
+	_, ts, coreConn := newTestWebServerForWS(t, 40*time.Millisecond, 140*time.Millisecond)
+
+	// Echo one JSON-RPC response from fake core when the idle client finally sends a request.
+	go func() {
+		for {
+			frame, err := readIPCFrame(coreConn)
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID int64 `json:"id"`
+			}
+			if json.Unmarshal(frame, &req) == nil {
+				resp := []byte(`{"jsonrpc":"2.0","id":` + itoa(req.ID) + `,"result":{"ok":true}}`)
+				_ = writeIPCFrame(coreConn, resp)
+			}
+		}
+	}()
+
+	conn, _, _, err := ws.Dial(context.Background(), wsURLFromHTTP(ts.URL, "/ws/core"))
+	if err != nil {
+		t.Fatalf("ws.Dial failed: %v", err)
+	}
+	defer conn.Close()
+
+	var pings atomic.Int64
+	done := make(chan struct{})
+	readerErr := make(chan error, 1)
+	var writeMu sync.Mutex
+	textCh := make(chan string, 4)
+
+	go func() {
+		defer close(done)
+		r := wsutil.NewClientSideReader(conn)
+		for {
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			hdr, err := r.NextFrame()
+			if err != nil {
+				readerErr <- err
+				return
+			}
+			switch hdr.OpCode {
+			case ws.OpPing:
+				payload, _ := io.ReadAll(r)
+				pings.Add(1)
+				writeMu.Lock()
+				err := wsutil.WriteClientMessage(conn, ws.OpPong, payload)
+				writeMu.Unlock()
+				if err != nil {
+					readerErr <- err
+					return
+				}
+			case ws.OpText:
+				buf, err := io.ReadAll(r)
+				if err != nil {
+					readerErr <- err
+					return
+				}
+				textCh <- string(buf)
+			case ws.OpClose:
+				return
+			default:
+				_ = r.Discard()
+			}
+		}
+	}()
+
+	// Wait > 2x readTimeout with zero data frames; Pong responses must keep it alive.
+	time.Sleep(320 * time.Millisecond)
+
+	if got := pings.Load(); got < 3 {
+		t.Fatalf("expected >= 3 server ping frames, got %d", got)
+	}
+
+	writeMu.Lock()
+	err = wsutil.WriteClientMessage(conn, ws.OpText, []byte(`{"jsonrpc":"2.0","id":42,"method":"core.stats"}`))
+	writeMu.Unlock()
+	if err != nil {
+		t.Fatalf("expected idle connection to remain writable after pings/pongs: %v", err)
+	}
+
+	select {
+	case msg := <-textCh:
+		if !strings.Contains(msg, `"id":42`) {
+			t.Fatalf("unexpected reply: %q", msg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for JSON-RPC reply after idle keepalive window")
+	}
+}
+
+func TestWebSocketReadTimeoutClosesUnresponsiveClient(t *testing.T) {
+	s, ts, _ := newTestWebServerForWS(t, 40*time.Millisecond, 140*time.Millisecond)
+
+	conn, _, _, err := ws.Dial(context.Background(), wsURLFromHTTP(ts.URL, "/ws/core"))
+	if err != nil {
+		t.Fatalf("ws.Dial failed: %v", err)
+	}
+	defer conn.Close()
+
+	// Intentionally never reply to Ping frames -> server read deadline must fire and unregister client.
+	deadline := time.Now().Add(600 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		s.bridge.mu.Lock()
+		n := s.bridge.externalClients
+		s.bridge.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	s.bridge.mu.Lock()
+	n := s.bridge.externalClients
+	s.bridge.mu.Unlock()
+	t.Fatalf("expected unresponsive WS client to be unregistered on read timeout, externalClients=%d", n)
+}
+
+func TestWebSocketConcurrentPingAndTextRace(t *testing.T) {
+	_, ts, coreConn := newTestWebServerForWS(t, 15*time.Millisecond, 300*time.Millisecond)
+
+	go func() {
+		for {
+			frame, err := readIPCFrame(coreConn)
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID int64 `json:"id"`
+			}
+			if json.Unmarshal(frame, &req) == nil {
+				resp := []byte(`{"jsonrpc":"2.0","id":` + itoa(req.ID) + `,"result":{}}`)
+				_ = writeIPCFrame(coreConn, resp)
+			}
+		}
+	}()
+
+	conn, _, _, err := ws.Dial(context.Background(), wsURLFromHTTP(ts.URL, "/ws/core"))
+	if err != nil {
+		t.Fatalf("ws.Dial failed: %v", err)
+	}
+	defer conn.Close()
+
+	var writeMu sync.Mutex
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	// Reader goroutine draining pings/pongs/responses
+	done := make(chan struct{})
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+			_, err := wsutil.ReadServerText(conn)
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	// Writer goroutine interleaving client Ping and Text frames
+	go func() {
+		defer wg.Done()
+		for i := int64(1); i <= 15; i++ {
+			writeMu.Lock()
+			_ = wsutil.WriteClientMessage(conn, ws.OpPing, []byte("p"))
+			_ = wsutil.WriteClientMessage(conn, ws.OpText, []byte(`{"jsonrpc":"2.0","id":`+itoa(i)+`,"method":"core.stats"}`))
+			writeMu.Unlock()
+			time.Sleep(5 * time.Millisecond)
+		}
+		time.Sleep(50 * time.Millisecond)
+		close(done)
+		_ = conn.Close()
+	}()
+
+	wg.Wait()
+}
+
+func TestHandleFsInterfacesIncludesCoreState(t *testing.T) {
+	s, ts, _ := newTestWebServerForWS(t, 25*time.Second, 90*time.Second)
+	s.bridge.running.Store(true)
+	s.bridge.startTimeMs.Store(1700000001234)
+
+	resp, err := http.Get(ts.URL + "/api/fs/interfaces")
+	if err != nil {
+		t.Fatalf("GET /api/fs/interfaces failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	var payload struct {
+		IsListening       bool               `json:"isListening"`
+		StartTimeMs       int64              `json:"startTimeMs"`
+		NetworkInterfaces []netInterfaceInfo `json:"networkInterfaces"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if !payload.IsListening || payload.StartTimeMs != 1700000001234 {
+		t.Fatalf("unexpected core state in /api/fs/interfaces: %+v", payload)
 	}
 }

@@ -33,6 +33,11 @@ type WebServerOptions struct {
 	EmbeddedFS fs.FS
 }
 
+const (
+	defaultWSPingInterval = 25 * time.Second
+	defaultWSReadTimeout  = 90 * time.Second
+)
+
 type wsClient struct {
 	conn net.Conn
 	mu   sync.Mutex
@@ -45,16 +50,50 @@ func (c *wsClient) SendText(payload []byte) error {
 	return wsutil.WriteServerMessage(c.conn, ws.OpText, payload)
 }
 
+func (c *wsClient) SendPing() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return wsutil.WriteServerMessage(c.conn, ws.OpPing, nil)
+}
+
 func (c *wsClient) Close() error {
 	return c.conn.Close()
 }
 
+type lockedWSWriter struct {
+	client *wsClient
+}
+
+func (w *lockedWSWriter) Write(p []byte) (int, error) {
+	w.client.mu.Lock()
+	defer w.client.mu.Unlock()
+	_ = w.client.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return w.client.conn.Write(p)
+}
+
 type WebServer struct {
-	guard   snapshotGuard
-	opts    WebServerOptions
-	dataDir string
-	bridge  *ConcordBridge
-	mux     *http.ServeMux
+	guard                  snapshotGuard
+	opts                   WebServerOptions
+	dataDir                string
+	bridge                 *ConcordBridge
+	mux                    *http.ServeMux
+	wsPingIntervalOverride time.Duration
+	wsReadTimeoutOverride  time.Duration
+}
+
+func (s *WebServer) wsPingInterval() time.Duration {
+	if s.wsPingIntervalOverride > 0 {
+		return s.wsPingIntervalOverride
+	}
+	return defaultWSPingInterval
+}
+
+func (s *WebServer) wsReadTimeout() time.Duration {
+	if s.wsReadTimeoutOverride > 0 {
+		return s.wsReadTimeoutOverride
+	}
+	return defaultWSReadTimeout
 }
 
 func NewWebServer(opts WebServerOptions) (*WebServer, error) {
@@ -328,8 +367,12 @@ func prioritizeRequestLanInterface(ifaces []netInterfaceInfo, reqHost string, en
 
 func (s *WebServer) handleFsInterfaces(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	listening := false
+	startTimeMs := int64(0)
 	tracked := ""
 	if s.bridge != nil {
+		listening = s.bridge.IsRunning()
+		startTimeMs = s.bridge.StartTimeMs()
 		tracked = s.bridge.TrackedTunDevice()
 	}
 	ifaces := prioritizeRequestLanInterface(
@@ -338,6 +381,8 @@ func (s *WebServer) handleFsInterfaces(w http.ResponseWriter, r *http.Request) {
 		os.Getenv("FLCLASH_LAN_IP"),
 	)
 	_ = json.NewEncoder(w).Encode(map[string]any{
+		"isListening":       listening,
+		"startTimeMs":       startTimeMs,
 		"networkInterfaces": ifaces,
 	})
 }
@@ -880,13 +925,20 @@ func (s *WebServer) handleHttpProxy(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(httpProxyResponse{Ok: false, Error: err.Error()})
 			return
 		}
-		_ = os.MkdirAll(filepath.Dir(realPath), 0o755)
+
 		data, err := io.ReadAll(resp.Body)
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(httpProxyResponse{Ok: false, Error: err.Error()})
 			return
 		}
+		// A second editor may have opened while the download was in flight.
+		if !s.guard.begin(w, r) {
+			return
+		}
+		defer s.guard.Unlock()
+		s.guard.advance(r.Header.Get(snapshotHeader))
+		_ = os.MkdirAll(filepath.Dir(realPath), 0o755)
 		if err := os.WriteFile(realPath, data, 0o644); err != nil {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(httpProxyResponse{Ok: false, Error: err.Error()})
@@ -917,6 +969,33 @@ func (s *WebServer) handleHttpProxy(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(proxyResp)
 }
 
+func readWebSocketMessage(conn net.Conn, reader *wsutil.Reader, controlHandler wsutil.FrameHandlerFunc, readTimeout time.Duration) ([]byte, ws.OpCode, error) {
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
+		hdr, err := reader.NextFrame()
+		if err != nil {
+			return nil, 0, err
+		}
+		if hdr.OpCode.IsControl() {
+			if err := controlHandler(hdr, reader); err != nil {
+				return nil, hdr.OpCode, err
+			}
+			continue
+		}
+		if hdr.OpCode != ws.OpText && hdr.OpCode != ws.OpBinary {
+			if err := reader.Discard(); err != nil {
+				return nil, hdr.OpCode, err
+			}
+			continue
+		}
+		msg, err := io.ReadAll(reader)
+		if err != nil {
+			return nil, hdr.OpCode, err
+		}
+		return msg, hdr.OpCode, nil
+	}
+}
+
 func (s *WebServer) handleWebSocketCore(w http.ResponseWriter, r *http.Request) {
 	conn, _, _, err := ws.UpgradeHTTP(r, w)
 	if err != nil {
@@ -925,13 +1004,42 @@ func (s *WebServer) handleWebSocketCore(w http.ResponseWriter, r *http.Request) 
 	}
 	sink := &wsClient{conn: conn}
 	bc := s.bridge.RegisterClient(sink)
+	done := make(chan struct{})
 	defer func() {
+		close(done)
 		s.bridge.UnregisterClient(bc)
 		_ = conn.Close()
 	}()
 
+	pingInterval := s.wsPingInterval()
+	readTimeout := s.wsReadTimeout()
+
+	go func() {
+		ticker := time.NewTicker(pingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if err := sink.SendPing(); err != nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		}
+	}()
+
+	controlHandler := wsutil.ControlFrameHandler(&lockedWSWriter{client: sink}, ws.StateServerSide)
+	reader := wsutil.NewServerSideReader(conn)
+	reader.MaxFrameSize = concordMaxFrameSize
+	reader.OnIntermediate = func(h ws.Header, r io.Reader) error {
+		_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
+		return controlHandler(h, r)
+	}
+
 	for {
-		msg, op, err := wsutil.ReadClientData(conn)
+		msg, op, err := readWebSocketMessage(conn, reader, controlHandler, readTimeout)
 		if err != nil {
 			return
 		}

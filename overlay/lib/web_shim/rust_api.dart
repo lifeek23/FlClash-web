@@ -12,7 +12,7 @@ import 'web_core_bridge.dart';
 
 export 'rust_api_editor.dart';
 
-@JS('WebSocket')
+@JS('window.__flclashWeb.CoreSocket')
 extension type _JSWebSocket._(JSObject _) implements JSObject {
   external factory _JSWebSocket(JSString url);
   external int get readyState;

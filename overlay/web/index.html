@@ -74,14 +74,14 @@
       dialog.showModal();
     }
     function fsMutation(url) {
-      return /^\/api\/fs\/(write|delete|rename|copy|mkdir)(\?|$)/.test(url);
+      return url === '/api/http-proxy' || /^\/api\/fs\/(write|delete|rename|copy|mkdir)(\?|$)/.test(url);
     }
     function checkSave(url, status) {
       if (fsMutation(url) && (status === 409 || status === 428)) showSaveConflict();
     }
     // The Flutter shim constructs the core socket directly. Scope this
     // adapter to that endpoint and leave other WebSocket URLs untouched.
-    window.WebSocket = class extends window.WebSocket {
+    const CoreSocket = class extends window.WebSocket {
       constructor(url, ...args) {
         const core = new URL(url, location.href);
         const local = core.host === location.host && core.pathname === '/ws/core';
@@ -117,6 +117,7 @@
     let initialSnapshot = readSnapshot();
 
     window.__flclashWeb = {
+      CoreSocket,
       takeInitialSnapshot: async function() {
         const pending = initialSnapshot;
         initialSnapshot = null;
@@ -350,6 +351,20 @@
         });
         window.addEventListener('beforeunload', function() {
           try { cb(); } catch (_) {}
+        });
+      },
+      registerReconnectTriggers: function(cb) {
+        if (typeof cb !== 'function') return;
+        window.addEventListener('focus', function() {
+          try { cb(); } catch (_) {}
+        });
+        window.addEventListener('online', function() {
+          try { cb(); } catch (_) {}
+        });
+        document.addEventListener('visibilitychange', function() {
+          if (document.visibilityState === 'visible') {
+            try { cb(); } catch (_) {}
+          }
         });
       },
       syncReadBase64: function(vpath) {

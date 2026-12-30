@@ -44,21 +44,13 @@
 
 ## Registro de cambios
 
+- **2026-12-27 (`v0.9.7`)**
+  - Mejoras de estabilidad y experiencia Web sin añadir ni modificar funciones: keepalive Ping/Pong de WebSocket en servidor (25s) con reconexión automática al recuperar foco, visibilidad o red; conservación del tiempo real de inicio del núcleo al recargar la página; comprobación de actualizaciones dirigida a `libzonda/FlClash-web` priorizando redirección HTTP para evitar límites `403` de GitHub API y errores de `SHA256SUMS` en el canal Pre ([#7](https://github.com/libzonda/FlClash-web/issues/7), [`77e85f7`](https://github.com/libzonda/FlClash-web/commit/77e85f7)).
 - **2026-12-21 (`v0.9.7`)**
   - Sincronizado con FlClash `v0.9.7` (con actualización del núcleo Rust **Concord**) y adaptado el flujo de compilación y las capas de compatibilidad Web para el cambio de nombre `plugins/native`, `ffi_channel` y Flutter `3.50.3` ([`761f098`](https://github.com/libzonda/FlClash-web/commit/761f098)).
   - Se corrigió que «Auto Run» no iniciara el núcleo automáticamente tras reiniciar el contenedor/servidor sin abrir la interfaz Web, reproduciendo el estado guardado de Concord (`accepted.json` o `config.yaml` heredado) al arrancar ([#9](https://github.com/libzonda/FlClash-web/issues/9), [`bd20692`](https://github.com/libzonda/FlClash-web/commit/bd20692)).
-- **2026-12-16 (`v0.9.6`)**
-  - Sincronizado con FlClash `v0.9.6`, migrando del antiguo núcleo Clash.Meta al nuevo núcleo Rust **Concord** ([`fc15949`](https://github.com/libzonda/FlClash-web/commit/fc15949)).
-  - Se corrigió el bloqueo de la interfaz Web durante varios segundos al actualizar suscripciones, reemplazando XHR síncrono (`syncBinaryWrite` / `syncJsonRequest`) por `fetch` no bloqueante + `Uint8Array` sin procesar, `/api/fs/copy` en el servidor y persistencia SQLite con rebote ([#6](https://github.com/libzonda/FlClash-web/issues/6), [`b3b6d5b`](https://github.com/libzonda/FlClash-web/commit/b3b6d5b)).
-  - Consejo: el color de tema predeterminado cambió a naranja en `v0.9.6`; puede personalizarlo en **Tools** -> **Theme** (Herramientas -> Tema).
-- **2026-12-11 (`v0.9.5`)**
-  - Se corrigió que las variables de entorno Docker `FLCLASH_WEB_LISTEN` y `FLCLASH_DATA_DIR` fueran sobrescritas por parámetros `CMD` fijos ([#5](https://github.com/libzonda/FlClash-web/issues/5), [`b4cdfb3`](https://github.com/libzonda/FlClash-web/commit/b4cdfb3)).
-- **2026-12-09 (`v0.9.5`)**
-  - Se corrigió la pérdida de foco en los campos de texto de la interfaz Web causada por `HiddenWindowFocusGuard` ([#3](https://github.com/libzonda/FlClash-web/issues/3), [`13acab4`](https://github.com/libzonda/FlClash-web/commit/13acab4)).
-- **2026-11-25 (`v0.9.4`)**
-  - Se corrigió la prioridad de visualización de la IP intranet TUN / Fake-IP y la actualización de interfaces de red tras cambios de configuración ([`5707228`](https://github.com/libzonda/FlClash-web/commit/5707228)).
-- **2026-11-22 (`v0.9.4`)**
-  - Se corrigió el fallo de inicio de `v0.9.4` provocado por llamadas nativas de `flutter_rust_bridge` en Web ([#2](https://github.com/libzonda/FlClash-web/issues/2), [`d98f25a`](https://github.com/libzonda/FlClash-web/commit/d98f25a)).
+
+[Ver registro de cambios completo](CHANGELOG.md)
 
 ---
 
