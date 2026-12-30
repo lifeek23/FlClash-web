@@ -54,14 +54,19 @@ func (g *snapshotGuard) begin(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-// The core can persist accepted.json independently of SQLite. Check the
-// page again on each apply, even for sockets opened before a newer save.
+// A rejected apply can trigger a client-side rollback (engine.stop).
+// A superseded editor must not change the shared engine through either
+// the original request or its recovery path, including after reconnect.
 func (s *WebServer) forwardPageFrame(ticket string, bc *bridgeClient, msg []byte) error {
 	var req struct {
 		Method string          `json:"method"`
 		ID     json.RawMessage `json:"id"`
 	}
-	if json.Unmarshal(msg, &req) == nil && (req.Method == "config.apply" || req.Method == "config.patch") {
+	if json.Unmarshal(msg, &req) != nil {
+		return s.bridge.HandleClientFrame(bc, msg)
+	}
+	switch req.Method {
+	case "config.apply", "config.patch", "engine.start", "engine.stop":
 		s.guard.Lock()
 		defer s.guard.Unlock()
 		if !s.guard.current(ticket) {

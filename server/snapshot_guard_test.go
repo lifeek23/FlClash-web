@@ -87,7 +87,7 @@ func TestRepeatWriterInvalidatesIntermediateSnapshot(t *testing.T) {
 		t.Fatal("intermediate snapshot was stale")
 	}
 	sink := newMockSink()
-	for _, method := range []string{"config.apply", "config.patch"} {
+	for _, method := range []string{"config.apply", "config.patch", "engine.start", "engine.stop"} {
 		if err := s.forwardPageFrame(between, &bridgeClient{sink: sink}, []byte(`{"id":42,"method":"`+method+`"}`)); err != nil {
 			t.Fatal(err)
 		}
