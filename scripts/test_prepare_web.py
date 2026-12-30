@@ -133,5 +133,19 @@ class AsyncFileConsumerTests(unittest.TestCase):
             self.assertFalse(manifest.exists())
 
 
+class SharedEngineTests(unittest.TestCase):
+    def test_failed_initialization_does_not_issue_stop(self):
+        path = prepare_web.FLCLASH_DIR / "lib/providers/actions/setup.dart"
+        if not path.exists():
+            self.skipTest("The FlClash submodule is required")
+        source = path.read_text()
+        patched = prepare_web.patch_shared_engine_rollback(source)
+        self.assertIn("await fs.refreshCoreStateAsync()", patched)
+        self.assertNotIn("await globalState.safeRun(() => setRunning(false))", patched)
+        self.assertIn("on ? _core.api.startEngine() : _core.api.stopEngine()", patched)
+        with self.assertRaises(RuntimeError):
+            prepare_web.patch_shared_engine_rollback(patched)
+
+
 if __name__ == '__main__':
     unittest.main()

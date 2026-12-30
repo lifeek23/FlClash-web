@@ -361,6 +361,25 @@ def patch_web_focus(backups):
                 encoding="utf-8",
             )
 
+def patch_shared_engine_rollback(source):
+    """A failed tab initialization must not shut down the NAS-wide engine."""
+    target = "        await globalState.safeRun(() => setRunning(false));"
+    if source.count(target) != 1:
+        raise RuntimeError("Expected one startup rollback in setup.dart")
+    return source.replace(target, """        // Keep explicit Stop working. A disconnect during startup only
+        // rolls back this browser's UI, never the server's shared listeners.
+        final fs = WebFileSystem.instance;
+        final refreshed = await fs.refreshCoreStateAsync();
+        if (_runs.isCurrent(run)) {
+          if (refreshed) {
+            _confirmedStart = fs.isCoreListening && fs.coreStartTimeMs > 0
+                ? DateTime.fromMillisecondsSinceEpoch(fs.coreStartTimeMs)
+                : null;
+          }
+          _rollbackRunning(run);
+        }""", 1)
+
+
 def apply_patches():
     if BACKUP_MANIFEST.exists():
         print("[prepare_web] Existing backup manifest found; reverting first to ensure clean state...")
@@ -522,6 +541,7 @@ def _apply_patches(backups, created_files):
         )
         if target_v096 in modified:
             modified = modified.replace(target_v096, replacement_v096, 1)
+            modified = patch_shared_engine_rollback(modified)
             print("[prepare_web] Patched restoreService() in setup.dart")
         elif target_v095 in modified:
             modified = modified.replace(target_v095, replacement_v095, 1)
