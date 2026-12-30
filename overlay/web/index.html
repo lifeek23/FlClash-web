@@ -51,15 +51,63 @@
     }
   </style>
   <script>
+    // Keep this in page memory. Tabs share cookies and localStorage, but
+    // they do not share their in-memory SQLite images.
+    const revisionHeader = 'X-FlClash-Snapshot';
+    let pageRevision = '';
+    function showSaveConflict() {
+      if (document.getElementById('flclash-save-conflict')) return;
+      const dialog = document.createElement('dialog');
+      dialog.id = 'flclash-save-conflict';
+      dialog.style.cssText = 'max-width: min(380px,80vw);border:0;border-radius:14px;padding:24px;font:16px/1.6 system-ui';
+      const zh = navigator.language.startsWith('zh');
+      dialog.textContent = zh
+        ? '\u5df2\u6253\u5f00\u65b0\u9875\u9762\u3001\u914d\u7f6e\u5df2\u66f4\u65b0\u6216\u670d\u52a1\u5df2\u91cd\u542f\u3002\u6b64\u9875\u9762\u7684\u66f4\u6539\u672a\u4fdd\u5b58\uff0c\u8bf7\u5237\u65b0\u540e\u91cd\u8bd5\u3002'
+        : 'Another editor opened, configuration changed or the server restarted. Changes from this page were not saved. Reload and try again.';
+      const reload = document.createElement('button');
+      reload.style.cssText = 'display:block;margin-top:16px;padding:8px 16px;cursor:pointer';
+      reload.textContent = zh ? '\u5237\u65b0\u9875\u9762' : 'Reload';
+      reload.onclick = () => location.reload();
+      dialog.append(reload);
+      dialog.oncancel = e => e.preventDefault();
+      document.body.append(dialog);
+      dialog.showModal();
+    }
+    function fsMutation(url) {
+      return /^\/api\/fs\/(write|delete|rename|copy|mkdir)(\?|$)/.test(url);
+    }
+    function checkSave(url, status) {
+      if (fsMutation(url) && (status === 409 || status === 428)) showSaveConflict();
+    }
+    // The Flutter shim constructs the core socket directly. Scope this
+    // adapter to that endpoint and leave other WebSocket URLs untouched.
+    window.WebSocket = class extends window.WebSocket {
+      constructor(url, ...args) {
+        const core = new URL(url, location.href);
+        const local = core.host === location.host && core.pathname === '/ws/core';
+        if (local) core.searchParams.set('snapshot', pageRevision);
+        super(local ? core.href : url, ...args);
+        if (local) this.addEventListener('message', event => {
+          if (typeof event.data !== 'string' || !event.data.includes('-32049')) return;
+          try {
+            if (JSON.parse(event.data).error?.code === -32049) showSaveConflict();
+          } catch (_) {}
+        });
+      }
+    };
+
     async function readSnapshot() {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 8000);
       try {
         const response = await fetch('/api/fs/snapshot', {
+          headers: { 'X-FlClash-Editor': '1' },
           cache: 'no-store',
           signal: controller.signal,
         });
-        return {text: response.ok ? await response.text() : '', receivedAt: performance.now()};
+        const text = response.ok ? await response.text() : '';
+        if (text) pageRevision = response.headers.get(revisionHeader) || '';
+        return {text, receivedAt: performance.now()};
       } catch (_) {
         return {text: '', receivedAt: performance.now()};
       } finally {
@@ -115,7 +163,11 @@
             options.headers = { 'Content-Type': 'application/json' };
             options.body = jsonBody;
           }
+          if (fsMutation(url)) {
+            options.headers = {...options.headers, [revisionHeader]: pageRevision};
+          }
           const resp = await fetch(url, options);
+          checkSave(url, resp.status);
           const text = await resp.text();
           window.__flclashWeb.__stats.asyncJsonRequestCount++;
           window.__flclashWeb.__stats.asyncJsonRequestMs += (performance.now() - t0);
@@ -140,9 +192,10 @@
             : window.__flclashWeb.base64ToBytes(bodyBytes || '');
           const resp = await fetch(url, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/octet-stream' },
+            headers: { 'Content-Type': 'application/octet-stream', [revisionHeader]: pageRevision },
             body: payload,
           });
+          checkSave(url, resp.status);
           const text = await resp.text();
           window.__flclashWeb.__stats.asyncBinaryWriteCount++;
           window.__flclashWeb.__stats.asyncBinaryWriteMs += (performance.now() - t0);
@@ -176,12 +229,18 @@
         try {
           const xhr = new XMLHttpRequest();
           xhr.open(method, url, false);
+          if (url === '/api/fs/snapshot' && !pageRevision) xhr.setRequestHeader('X-FlClash-Editor', '1');
+          if (fsMutation(url)) xhr.setRequestHeader(revisionHeader, pageRevision);
           if (jsonBody !== undefined && jsonBody !== null) {
             xhr.setRequestHeader('Content-Type', 'application/json');
             xhr.send(jsonBody);
           } else {
             xhr.send(null);
           }
+          if (url === '/api/fs/snapshot' && xhr.status === 200 && !pageRevision) {
+            pageRevision = xhr.getResponseHeader(revisionHeader) || '';
+          }
+          checkSave(url, xhr.status);
           window.__flclashWeb.__stats.syncJsonRequestCount++;
           window.__flclashWeb.__stats.syncJsonRequestMs += (performance.now() - t0);
           return JSON.stringify({
@@ -202,11 +261,13 @@
         try {
           const xhr = new XMLHttpRequest();
           xhr.open('POST', url, false);
+          if (fsMutation(url)) xhr.setRequestHeader(revisionHeader, pageRevision);
           xhr.setRequestHeader('Content-Type', 'application/octet-stream');
           const bytes = bodyData instanceof Uint8Array
             ? bodyData
             : window.__flclashWeb.base64ToBytes(bodyData || '');
           xhr.send(bytes);
+          checkSave(url, xhr.status);
           window.__flclashWeb.__stats.syncBinaryWriteCount++;
           window.__flclashWeb.__stats.syncBinaryWriteMs += (performance.now() - t0);
           return JSON.stringify({

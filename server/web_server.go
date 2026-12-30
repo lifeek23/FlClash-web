@@ -50,6 +50,7 @@ func (c *wsClient) Close() error {
 }
 
 type WebServer struct {
+	guard   snapshotGuard
 	opts    WebServerOptions
 	dataDir string
 	bridge  *ConcordBridge
@@ -361,6 +362,13 @@ func shouldInlineSnapshotFile(relativePath string, size int64) bool {
 }
 
 func (s *WebServer) handleFsSnapshot(w http.ResponseWriter, r *http.Request) {
+	s.guard.Lock()
+	// Explicit editor opens supersede older tabs before the UI starts its
+	// asynchronous initialization. Read-only snapshot probes never take over.
+	if r.Header.Get("X-FlClash-Editor") == "1" {
+		s.guard.advance("")
+	}
+	w.Header().Set(snapshotHeader, s.guard.ticket())
 	var entries []vfsEntry
 	_ = filepath.WalkDir(s.dataDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -401,6 +409,7 @@ func (s *WebServer) handleFsSnapshot(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 
+	s.guard.Unlock()
 	listening := false
 	startTimeMs := int64(0)
 	tracked := ""
@@ -535,6 +544,21 @@ func (s *WebServer) handleFsWrite(w http.ResponseWriter, r *http.Request) {
 	if s.dataDir != "/data" && (strings.HasSuffix(vpath, "/config.yaml") || strings.Contains(vpath, "/config.yaml.")) {
 		body = bytes.ReplaceAll(body, []byte("/data/"), []byte(filepath.ToSlash(s.dataDir)+"/"))
 	}
+	if !s.guard.begin(w, r) {
+		return
+	}
+	defer s.guard.Unlock()
+	if mode != "append" {
+		if old, err := os.ReadFile(realPath); err == nil && bytes.Equal(old, body) {
+			info, _ := os.Stat(realPath)
+			if info != nil {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "size": info.Size(), "mtimeMs": info.ModTime().UnixMilli()})
+				return
+			}
+		}
+	}
+	s.guard.advance(r.Header.Get(snapshotHeader))
 	if mode == "append" {
 		f, err := os.OpenFile(realPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 		if err != nil {
@@ -583,6 +607,10 @@ func (s *WebServer) handleFsMkdir(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if !s.guard.begin(w, r) {
+		return
+	}
+	defer s.guard.Unlock()
 	if err := os.MkdirAll(realPath, 0o755); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -601,6 +629,13 @@ func (s *WebServer) handleFsDelete(w http.ResponseWriter, r *http.Request) {
 	if realPath == s.dataDir {
 		http.Error(w, "cannot delete root data dir", http.StatusBadRequest)
 		return
+	}
+	if !s.guard.begin(w, r) {
+		return
+	}
+	defer s.guard.Unlock()
+	if _, err := os.Stat(realPath); !os.IsNotExist(err) {
+		s.guard.advance(r.Header.Get(snapshotHeader))
 	}
 	_ = os.RemoveAll(realPath)
 	w.Header().Set("Content-Type", "application/json")
@@ -626,6 +661,11 @@ func (s *WebServer) handleFsRename(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if !s.guard.begin(w, r) {
+		return
+	}
+	defer s.guard.Unlock()
+	s.guard.advance(r.Header.Get(snapshotHeader))
 	_ = os.MkdirAll(filepath.Dir(toPath), 0o755)
 	if err := os.Rename(fromPath, toPath); err != nil {
 		data, readErr := os.ReadFile(fromPath)
@@ -662,6 +702,11 @@ func (s *WebServer) handleFsCopy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if !s.guard.begin(w, r) {
+		return
+	}
+	defer s.guard.Unlock()
+	s.guard.advance(r.Header.Get(snapshotHeader))
 	_ = os.MkdirAll(filepath.Dir(toPath), 0o755)
 	src, err := os.Open(fromPath)
 	if err != nil {
@@ -893,7 +938,7 @@ func (s *WebServer) handleWebSocketCore(w http.ResponseWriter, r *http.Request) 
 		if op != ws.OpText && op != ws.OpBinary {
 			continue
 		}
-		if err := s.bridge.HandleClientFrame(bc, msg); err != nil {
+		if err := s.forwardPageFrame(r.URL.Query().Get("snapshot"), bc, msg); err != nil {
 			log.Printf("[FlClash-web] Concord bridge error: %v", err)
 			return
 		}
